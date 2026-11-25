@@ -3,7 +3,7 @@ from datetime import date
 
 from db import BaseDeDatos
 from db.repos import RepoFichas, RepoReservas
-from utils.time_utils import str_a_fecha
+from utils.time_utils import timestamp_sqlite_a_cdmx
 
 
 @dataclass
@@ -25,7 +25,7 @@ def _antiguedad_fichas(repo_fichas: RepoFichas, dias: int) -> list[RegistroAntig
         RegistroAntiguo(
             id_registro=ficha["id_ficha"],
             nombre=ficha["nombre_personaje"],
-            fecha_estado=str_a_fecha(ficha["fecha_estado"]),
+            fecha_estado=timestamp_sqlite_a_cdmx(ficha["fecha_estado"]).date(),
         )
         for ficha in datos_fichas
     ]
@@ -39,7 +39,7 @@ def _antiguedad_reservas(
         RegistroAntiguo(
             id_registro=reserva["id_reserva"],
             nombre=reserva["nombre_personaje"],
-            fecha_estado=str_a_fecha(reserva["fecha_estado"]),
+            fecha_estado=timestamp_sqlite_a_cdmx(reserva["fecha_estado"]).date(),
         )
         for reserva in datos_reservas
     ]

@@ -11,7 +11,7 @@ from models.db_models import SincronizacionReserva
 from models.reservation_models import EstadoReserva
 from services.reservation_services import obtener_datos_reserva
 from utils.discord_utils import obtener_canal_mensajes, obtener_mensaje
-from utils.time_utils import obtener_fecha_cdmx, str_a_fecha
+from utils.time_utils import fecha_iso_a_fecha, obtener_fecha_cdmx
 
 
 @dataclass
@@ -31,7 +31,7 @@ class ResultadoActualizacionEstado:
 def _determinar_nuevo_estado(
     fecha_expiracion: str, estado_actual: EstadoReserva
 ) -> EstadoReserva:
-    fecha_exp = str_a_fecha(fecha_expiracion)
+    fecha_exp = fecha_iso_a_fecha(fecha_expiracion)
     fecha_actual = obtener_fecha_cdmx().date()
 
     if estado_actual == EstadoReserva.VENCIDA:
