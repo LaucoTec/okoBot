@@ -42,6 +42,7 @@ def iniciar_bd(conn: Connection):
             id_propietario INTEGER NOT NULL REFERENCES usuarios(id_usuario) ON DELETE CASCADE,
             nombre_personaje TEXT NOT NULL,
             nombre_normalizado TEXT NOT NULL,
+            nombre_original_normalizado TEXT NOT NULL UNIQUE,
             id_obra INTEGER NOT NULL REFERENCES obras(id_obra),
             id_hilo INTEGER NOT NULL UNIQUE,
             id_mensaje INTEGER NOT NULL UNIQUE,
@@ -57,8 +58,8 @@ def iniciar_bd(conn: Connection):
         CREATE TABLE IF NOT EXISTS reservas (
             id_reserva INTEGER PRIMARY KEY AUTOINCREMENT,
             id_propietario INTEGER NOT NULL REFERENCES usuarios(id_usuario) ON DELETE CASCADE,
-            nombre_personaje TEXT NOT NULL,
-            nombre_normalizado TEXT NOT NULL,
+            nombre_personaje TEXT NOT NULL UNIQUE,
+            nombre_normalizado TEXT NOT NULL UNIQUE,
             id_obra INTEGER NOT NULL REFERENCES obras(id_obra) ON DELETE CASCADE,
             fecha_reserva TEXT DEFAULT CURRENT_TIMESTAMP,
             fecha_expiracion TEXT NOT NULL,

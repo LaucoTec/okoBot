@@ -1,12 +1,24 @@
 from dataclasses import dataclass
-from datetime import date, datetime
-from enum import StrEnum
+from datetime import date
+from enum import Enum, StrEnum
+
+from discord import Attachment
 
 
 class EstadoReserva(StrEnum):
     ACTIVA = "activa"
     POR_EXPIRAR = "por_expirar"
     VENCIDA = "vencida"
+
+
+class EstadoServicioReservaCrear(Enum):
+    SUCCESS = "success"
+    WARNING_CHECK = "WARNING_CHECK"
+    ERROR_REPEATED = "ERROR_REPEATED"
+    ERROR_NOT_FOUND = "ERROR_NOT_FOUND"
+    ERROR_NOT_IMAGE = "ERROR_NOT_IMAGE"
+    ERROR_NO_SLOTS = "ERROR_NO_SLOTS"
+    ERROR_ALL_RECORDS = "ERROR_ALL_RECORDS"
 
 
 @dataclass
@@ -16,23 +28,43 @@ class SolicitudReserva:
     nombre_personaje: str
     id_obra: int
     nombre_obra: str
-    nombre_obra_original: str | None = None
+    imagen: Attachment
 
-    id_canal_esperado: int | None = None
-    id_mensaje_esperado: int | None = None
+    id_canal_esperado: int
 
-    # control del flujo
-    expira_en: datetime | None = None
-    puede_cancelarse: bool = True
+    fecha_reserva: date
+    fecha_expiracion: date
 
-    # se llenan cuando manda la imagen
-    url_imagen: str | None = None
     autor_nombre: str | None = None
     autor_icono_url: str | None = None
 
-    # se llenan al calcular duración
-    fecha_reserva: date | None = None
-    fecha_expiracion: date | None = None
+    # posible duplicado
+    nombre_duplicado: str | None = None
+    autor_duplicado: str | None = None
+
+
+@dataclass
+class ResultadoServicioCrearReserva:
+    estado: EstadoServicioReservaCrear
+    solicitud: SolicitudReserva | None
+
+    def __post_init__(self):
+        if (
+            self.estado is EstadoServicioReservaCrear.SUCCESS
+            or self.estado is EstadoServicioReservaCrear.WARNING_CHECK
+        ) and not self.solicitud:
+            raise ValueError("Una reserva posible debe contener su objeto de solicitud")
+
+        if (
+            not (
+                self.estado is EstadoServicioReservaCrear.SUCCESS
+                or self.estado is EstadoServicioReservaCrear.WARNING_CHECK
+            )
+            and self.solicitud
+        ):
+            raise ValueError(
+                "Un error de validación no puede contener una posible solicitud"
+            )
 
 
 @dataclass
