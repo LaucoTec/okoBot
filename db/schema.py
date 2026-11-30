@@ -64,7 +64,7 @@ def iniciar_bd(conn: Connection):
             fecha_reserva TEXT DEFAULT CURRENT_TIMESTAMP,
             fecha_expiracion TEXT NOT NULL,
             fecha_estado TEXT DEFAULT CURRENT_TIMESTAMP,
-            estado TEXT DEFAULT 'activa' CHECK(estado IN ('activa', 'vencida', 'por_expirar')),
+            estado TEXT DEFAULT 'activa' CHECK(estado IN ('activa', 'vencida', 'por_expirar', 'cancelada', 'congelada')),
             enlace_imagen TEXT  NOT NULL,
             id_hilo INTEGER NOT NULL,
             id_mensaje INTEGER UNIQUE,

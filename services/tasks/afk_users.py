@@ -26,9 +26,7 @@ def _obtener_registros_inactivos(
     )
     fichas = {ficha["id_ficha"]: ficha["nombre_personaje"] for ficha in fichas_bd}
 
-    reservas_bd = bd.reservas.obtener_reservas_por_usuario_y_estado(
-        id_propietario=id, estado="activa"
-    )
+    reservas_bd = bd.reservas.obtener_reservas_activas_por_usuario(id_propietario=id)
     reservas = {
         reserva["id_reserva"]: reserva["nombre_personaje"] for reserva in reservas_bd
     }

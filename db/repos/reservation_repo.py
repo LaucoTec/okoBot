@@ -116,16 +116,16 @@ class RepoReservas(AsistenteDeConsultas):
             (id_obra,),
         )
 
-    def obtener_reservas_por_usuario_y_estado(
-        self, id_propietario: int, estado: str
+    def obtener_reservas_activas_por_usuario(
+        self, id_propietario: int
     ) -> list[sql.Row]:
-        """Obtiene todas las reservas de un usuario específico con un estado determinado, ordenadas por fecha de reserva descendente."""
+        """Obtiene todas las reservas de un usuario específico que sigan activas, ordenadas por fecha de reserva descendente."""
 
         return self.consulta_todos(
             """
-            SELECT * FROM reservas WHERE id_propietario = ? AND estado = ? ORDER BY fecha_reserva DESC;
+            SELECT * FROM reservas WHERE id_propietario = ? AND estado IN ('activa', 'por_expirar', 'congelada') ORDER BY fecha_reserva DESC;
         """,
-            (id_propietario, estado),
+            (id_propietario,),
         )
 
     # TODO: Revisar si se está usando realmente esta función
@@ -159,7 +159,7 @@ class RepoReservas(AsistenteDeConsultas):
         return self.consulta_todos(
             """
             SELECT * FROM reservas
-            WHERE estado = 'vencida'
+            WHERE estado IN ('vencida', 'cancelada')
                 AND fecha_expiracion <= DATETIME('now', ?)
             ORDER BY fecha_expiracion ASC;
         """,
