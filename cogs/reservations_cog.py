@@ -7,13 +7,15 @@ from discord.ext import commands
 
 from config import OkoBot
 from embeds.embed_base import generico_error_comando
-from embeds.reservation_embeds import embed_reserva_crear_inicial
+from embeds.reservation_embeds import embed_reserva_crear, embed_reserva_eliminar
 from logs.loggers import bot_logger, db_logger
 from services.reservation_services import (
     servicio_rerserva_autocompletar_obra,
+    servicio_reserva_autocompletar_reserva,
     servicio_reservas_crear,
+    servicio_reservas_eliminar,
 )
-from views.reserva_views import ReservaCrearVista
+from views.reserva_views import ReservaCrearVista, ReservaEliminarVista
 
 
 async def autocompletar_obra(
@@ -22,6 +24,15 @@ async def autocompletar_obra(
 ) -> list[app_commands.Choice[str]]:
     bot = interaction.client
     return servicio_rerserva_autocompletar_obra(bd=bot.bd, current=current)
+
+
+async def autocompletar_reserva(
+    interaction: discord.Interaction[OkoBot], current: str
+) -> list[app_commands.Choice[str]]:
+    bd = interaction.client.bd
+    return servicio_reserva_autocompletar_reserva(
+        bd=bd, current=current, autor=interaction.user.id
+    )
 
 
 class ReservaCog(commands.Cog):
@@ -64,7 +75,7 @@ class ReservaCog(commands.Cog):
             imagen=apariencia,
             autor=interaction.user,
         )
-        embed = embed_reserva_crear_inicial(resultado=resultado)
+        embed = embed_reserva_crear(resultado=resultado)
         if resultado.solicitud:
             view = ReservaCrearVista(
                 bot=interaction.client,
@@ -78,6 +89,33 @@ class ReservaCog(commands.Cog):
         else:
             await interaction.edit_original_response(
                 content="Haciendo una reserva", embed=embed
+            )
+
+    @reservationGroup.command(
+        name="eliminar", description="Elimina una nueva reserva de apariencia"
+    )
+    @app_commands.describe(reserva="Reserva a eliminar")
+    @app_commands.autocomplete(reserva=autocompletar_reserva)
+    @app_commands.checks.cooldown(1, 60.0, key=lambda i: i.user.id)
+    async def eliminar_reserva(
+        self, interaction: discord.Interaction[OkoBot], reserva: str
+    ):
+        resultado = await servicio_reservas_eliminar(
+            bot=interaction.client, autor=interaction.user, reserva_nombre=reserva
+        )
+        embed = embed_reserva_eliminar(resultado=resultado)
+        if resultado.reserva:
+            view = ReservaEliminarVista(
+                bot=interaction.client,
+                reserva=resultado.reserva,
+                interaction=interaction,
+            )
+            await interaction.response.send_message(
+                content="Eliminando una reserva", embed=embed, view=view
+            )
+        else:
+            await interaction.response.send_message(
+                content="Eliminando una reserva", embed=embed
             )
 
     async def cog_app_command_error(

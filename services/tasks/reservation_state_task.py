@@ -53,6 +53,15 @@ def detectar_cambios_estado_reserva(bd: RepoReservas) -> ResultadoActualizacionE
     )
 
     for reserva in reservas:
+        if (
+            reserva["sincronizado"] == SincronizacionReserva.DESINCRONIZADO
+            and reserva["id_mensaje"] is None
+        ):
+            bot_logger.warning(
+                f"La reserva {reserva['id_reserva']} sigue pendiente de publicarse; se omite la actualización de estado."
+            )
+            continue
+
         estado_actual = EstadoReserva(reserva["estado"])
         nuevo_estado = _determinar_nuevo_estado(
             fecha_expiracion=reserva["fecha_expiracion"], estado_actual=estado_actual

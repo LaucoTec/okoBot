@@ -1,6 +1,8 @@
 import sqlite3 as sql
 
 from db.queries import AsistenteDeConsultas
+from models.db_models import SincronizacionReserva
+from models.reservation_models import EstadoReserva
 from utils.text_utils import normalizar_texto
 
 
@@ -20,8 +22,11 @@ class RepoReservas(AsistenteDeConsultas):
         nombre_normalizado = normalizar_texto(nombre_personaje)
         cursor = self.ejecutar(
             """
-            INSERT INTO reservas (id_propietario, nombre_personaje, nombre_normalizado, id_obra, fecha_expiracion, enlace_imagen, id_hilo, id_mensaje) 
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+            INSERT INTO reservas (
+                id_propietario, nombre_personaje, nombre_normalizado, id_obra,
+                fecha_expiracion, enlace_imagen, id_hilo, id_mensaje, sincronizado
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
         """,
             (
                 id_propietario,
@@ -32,6 +37,7 @@ class RepoReservas(AsistenteDeConsultas):
                 enlace_imagen,
                 id_hilo,
                 id_mensaje,
+                SincronizacionReserva.DESINCRONIZADO,
             ),
         )
         id_reserva = cursor.lastrowid
@@ -186,17 +192,23 @@ class RepoReservas(AsistenteDeConsultas):
         )
         return cursor.rowcount > 0
 
-    def actualizar_estado_reserva(self, id_reserva: int, nuevo_estado: str) -> bool:
-        """Actualiza el estado de una reserva. El nuevo estado debe ser 'activa', 'vencida' o 'por_expirar'."""
-
-        if nuevo_estado not in ["activa", "vencida", "por_expirar"]:
-            raise ValueError("El estado debe ser 'activa', 'vencida' o 'por_expirar'.")
+    def actualizar_estado_reserva(
+        self, id_reserva: int, nuevo_estado: EstadoReserva | str
+    ) -> bool:
+        """Actualiza el estado de una reserva usando uno de los valores de EstadoReserva."""
+        try:
+            estado = EstadoReserva(nuevo_estado)
+        except ValueError as exc:
+            estados_validos = ", ".join(estado.value for estado in EstadoReserva)
+            raise ValueError(
+                f"El estado debe ser uno de: {estados_validos}."
+            ) from exc
 
         cursor = self.ejecutar(
             """
             UPDATE reservas SET estado = ?, fecha_estado = CURRENT_TIMESTAMP WHERE id_reserva = ?;
         """,
-            (nuevo_estado, id_reserva),
+            (estado.value, id_reserva),
         )
 
         return cursor.rowcount > 0
@@ -264,6 +276,24 @@ class RepoReservas(AsistenteDeConsultas):
             (nuevo_estado, id_reserva),
         )
 
+        return cursor.rowcount > 0
+
+    def actualizar_mensaje_y_sincronizacion_reserva(
+        self, id_reserva: int, nuevo_id_mensaje: int
+    ) -> bool:
+        """Guarda el mensaje de Discord y marca la reserva sincronizada en una sola operación."""
+        cursor = self.ejecutar(
+            """
+            UPDATE reservas
+            SET id_mensaje = ?, sincronizado = ?
+            WHERE id_reserva = ?;
+        """,
+            (
+                nuevo_id_mensaje,
+                SincronizacionReserva.SINCRONIZADO,
+                id_reserva,
+            ),
+        )
         return cursor.rowcount > 0
 
     # TODO: Refactorizar servicio para eliminar esta función

@@ -9,16 +9,51 @@ class EstadoReserva(StrEnum):
     ACTIVA = "activa"
     POR_EXPIRAR = "por_expirar"
     VENCIDA = "vencida"
+    CANCELADA = "cancelada"
+    CONGELADA = "congelada"
 
 
 class EstadoServicioReservaCrear(Enum):
-    SUCCESS = "success"
+    SUCCESS = "SUCESS"
     WARNING_CHECK = "WARNING_CHECK"
     ERROR_REPEATED = "ERROR_REPEATED"
     ERROR_NOT_FOUND = "ERROR_NOT_FOUND"
     ERROR_NOT_IMAGE = "ERROR_NOT_IMAGE"
     ERROR_NO_SLOTS = "ERROR_NO_SLOTS"
     ERROR_ALL_RECORDS = "ERROR_ALL_RECORDS"
+
+
+class EstadoReservaCrearConfirmar(Enum):
+    CONFIRMED = "CONFIRMED"
+    DUPLICATE = "DUPLICATE"
+    FAILED_BEFORE_DATABASE = "FAILED_BEFORE_DATABASE"
+    PENDING_DISCORD_SYNC = "PENDING_DISCORD_SYNC"
+
+
+class EstadoServicioReservaEliminar(Enum):
+    SUCESS = "SUCESS"
+    ERROR_NOT_OWN = "ERROR_NOT_OWN"
+
+
+@dataclass
+class DatosReserva:
+    id_reserva: int
+    id_propietario: int
+
+    nombre_personaje: str
+    id_obra: int
+    nombre_obra: str
+
+    fecha_reserva: date
+    fecha_expiracion: date
+    estado: EstadoReserva
+
+    enlace_imagen: str
+    id_hilo: int
+    id_mensaje: int | None
+
+    autor_nombre: str
+    autor_icono_url: str | None
 
 
 @dataclass
@@ -68,6 +103,42 @@ class ResultadoServicioCrearReserva:
 
 
 @dataclass
+class EjecucionReservaCrear:
+    estado: EstadoReservaCrearConfirmar
+    solicitud: SolicitudReserva
+    id_reserva: int | None = None
+    id_mensaje: int | None = None
+
+    def __post_init__(self):
+        if self.estado is EstadoReservaCrearConfirmar.CONFIRMED and (
+            self.id_reserva is None or self.id_mensaje is None
+        ):
+            raise ValueError(
+                "Una reserva confirmada debe tener IDs de reserva y mensaje."
+            )
+
+        if (
+            self.estado is EstadoReservaCrearConfirmar.PENDING_DISCORD_SYNC
+            and self.id_reserva is None
+        ):
+            raise ValueError(
+                "Una sincronización pendiente debe tener un ID de reserva."
+            )
+
+
+@dataclass
+class ResultadoServicioEliminarReserva:
+    estado: EstadoServicioReservaEliminar
+    reserva: DatosReserva | None
+
+    def __post_init__(self):
+        if self.estado == EstadoServicioReservaEliminar.SUCESS and not self.reserva:
+            raise ValueError("Se necesita una reserva a eliminar.")
+        elif self.estado != EstadoServicioReservaEliminar.SUCESS and self.reserva:
+            raise ValueError("Un error no puede traer una reserva.")
+
+
+@dataclass
 class ReservaNueva:
     id_propietario: int
     nombre_personaje: str
@@ -79,24 +150,3 @@ class ReservaNueva:
 
     enlace_imagen: str
     id_hilo: int
-
-
-@dataclass
-class DatosReserva:
-    id_reserva: int
-    id_propietario: int
-
-    nombre_personaje: str
-    id_obra: int
-    nombre_obra: str
-
-    fecha_reserva: date
-    fecha_expiracion: date
-    estado: EstadoReserva
-
-    enlace_imagen: str
-    id_hilo: int
-    id_mensaje: int | None
-
-    autor_nombre: str
-    autor_icono_url: str | None

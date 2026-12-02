@@ -32,21 +32,28 @@ async def _obtener_ids_invalidos(
         id_registro = registro[campo_id]
         id_mensaje = registro["id_mensaje"]
         id_hilo = registro["id_hilo"]
+        sincronizacion = registro["sincronizado"]
 
-        if await es_huerfano(id_mensaje=id_mensaje, id_origen=id_hilo, bot=bot):
-            registros_invalidos.append(
-                RegistroInvalido(
-                    id_registro=id_registro,
-                    nombre=registro["nombre_personaje"],
-                )
+        if (
+            campo_id == "id_reserva"
+            and sincronizacion == SincronizacionReserva.DESINCRONIZADO
+            and id_mensaje is None
+        ):
+            continue
+
+        referencia_invalida = id_mensaje is None
+        if id_mensaje is not None:
+            referencia_invalida = await es_huerfano(
+                id_mensaje=id_mensaje, id_origen=id_hilo, bot=bot
             )
 
-        if registro["sincronizado"] in [
+        referencia_invalida = referencia_invalida or sincronizacion in [
             SincronizacionFicha.SIN_ID_MENSAJE,
             SincronizacionFicha.REFERENCIA_INVALIDA,
             SincronizacionReserva.SIN_ID_MENSAJE,
             SincronizacionReserva.REFERENCIA_INVALIDA,
-        ]:
+        ]
+        if referencia_invalida:
             registros_invalidos.append(
                 RegistroInvalido(
                     id_registro=id_registro,

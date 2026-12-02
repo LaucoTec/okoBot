@@ -1,10 +1,22 @@
-from discord import Color, Embed
+from discord import Color, Embed, Member, User
 
+from embeds.embed_base import (
+    AccionesLogs,
+    generico_advertencia,
+    generico_error,
+    generico_exito,
+    generico_log,
+)
 from models.reservation_models import (
     DatosReserva,
+    EjecucionReservaCrear,
     EstadoReserva,
+    EstadoReservaCrearConfirmar,
     EstadoServicioReservaCrear,
+    EstadoServicioReservaEliminar,
     ResultadoServicioCrearReserva,
+    ResultadoServicioEliminarReserva,
+    SolicitudReserva,
 )
 from utils.time_utils import fecha_a_str
 
@@ -12,12 +24,13 @@ RESERVATION_COLOR = {
     EstadoReserva.ACTIVA: Color.green(),
     EstadoReserva.POR_EXPIRAR: Color.orange(),
     EstadoReserva.VENCIDA: Color.red(),
+    EstadoReserva.CANCELADA: Color.dark_red(),
+    EstadoReserva.CONGELADA: Color.blue(),
 }
 
 RESERVATION_AVAILABLE = {
     "SUCCESS": Color.brand_green(),
     "WARNING": Color.gold(),
-    "ERROR": Color.brand_red(),
 }
 
 
@@ -26,11 +39,25 @@ def embed_reserva(reserva: DatosReserva) -> Embed:
         title=reserva.nombre_personaje, color=RESERVATION_COLOR[reserva.estado]
     )
 
-    embed.description = (
-        f"- **__Estado__**: {reserva.estado.value.replace('_', ' ').title()}\n"
-        f"- **Fecha de reserva**: {fecha_a_str(reserva.fecha_reserva)}\n"
-        f"- **Fecha de expiración**: {fecha_a_str(reserva.fecha_expiracion)}"
-    )
+    if (
+        reserva.estado == EstadoReserva.ACTIVA
+        or reserva.estado == EstadoReserva.POR_EXPIRAR
+        or reserva.estado == EstadoReserva.VENCIDA
+    ):
+        embed.description = (
+            f"- **__Estado__**: {reserva.estado.value.replace('_', ' ').title()}\n"
+            f"- **Fecha de reserva**: {fecha_a_str(reserva.fecha_reserva)}\n"
+            f"- **Fecha de expiración**: {fecha_a_str(reserva.fecha_expiracion)}"
+        )
+    elif reserva.estado == EstadoReserva.CANCELADA:
+        embed.description = (
+            f"Reserva cancelada el {fecha_a_str(reserva.fecha_expiracion)}"
+        )
+    elif reserva.estado == EstadoReserva.CONGELADA:
+        embed.description = (
+            f"- **__Estado__**: {reserva.estado.value}\n\n"
+            "Esta apariencia está bajo revisión."
+        )
 
     embed.set_author(name=reserva.autor_nombre, icon_url=reserva.autor_icono_url)
 
@@ -41,7 +68,7 @@ def embed_reserva(reserva: DatosReserva) -> Embed:
     return embed
 
 
-def embed_reserva_crear_inicial(resultado: ResultadoServicioCrearReserva) -> Embed:
+def embed_reserva_crear(resultado: ResultadoServicioCrearReserva) -> Embed:
     if resultado.estado == EstadoServicioReservaCrear.SUCCESS and resultado.solicitud:
         embed = Embed(
             color=RESERVATION_AVAILABLE["SUCCESS"], title="¿Confirmar reserva?"
@@ -72,21 +99,93 @@ def embed_reserva_crear_inicial(resultado: ResultadoServicioCrearReserva) -> Emb
         embed.set_thumbnail(url=resultado.solicitud.imagen.url)
 
     else:
-        embed = Embed(color=RESERVATION_AVAILABLE["ERROR"], title="No se pudo reservar")
         if resultado.estado == EstadoServicioReservaCrear.ERROR_NOT_FOUND:
-            embed.description = "Has ingresado una obra que no existe, reintenta con otra opción o elige Info y Solicitudes para que la creen después."
+            descripcion = "Has ingresado una obra que no existe, reintenta con otra opción o elige Info y Solicitudes para que la creen después."
         elif resultado.estado == EstadoServicioReservaCrear.ERROR_NOT_IMAGE:
-            embed.description = (
+            descripcion = (
                 "El archivo adjunto no es una imagen o GIF, sólo esos son admitidos."
             )
         elif resultado.estado == EstadoServicioReservaCrear.ERROR_REPEATED:
-            embed.description = (
+            descripcion = (
                 "Este personaje ya está tomado, verifica de nuevo los disponibles"
             )
         elif resultado.estado == EstadoServicioReservaCrear.ERROR_NO_SLOTS:
-            embed.description = (
+            descripcion = (
                 "No tienes espacios de reserva disponibles, libera una reserva o ficha."
             )
         elif resultado.estado == EstadoServicioReservaCrear.ERROR_ALL_RECORDS:
-            embed.description = "No puedes reservar sin espacio de ficha disponible."
+            descripcion = "No puedes reservar sin espacio de ficha disponible."
+
+        embed = generico_error(comando="/reserva crear", motivo=descripcion)
+
     return embed
+
+
+def embed_reserva_crear_resultado(resultado: EjecucionReservaCrear) -> Embed:
+    if resultado.estado == EstadoReservaCrearConfirmar.CONFIRMED:
+        embed = generico_exito(mensaje="La reserva se ha creado correctamente.")
+    elif resultado.estado == EstadoReservaCrearConfirmar.DUPLICATE:
+        embed = generico_error(
+            comando="/reserva crear",
+            motivo="Parece que te ganaron la reserva mientras confirmabas.",
+        )
+    elif resultado.estado == EstadoReservaCrearConfirmar.FAILED_BEFORE_DATABASE:
+        embed = generico_error(
+            comando="/reserva crear",
+            motivo="No se pudo completar la reserva, inténtalo de nuevo más tarde.",
+        )
+    elif resultado.estado == EstadoReservaCrearConfirmar.PENDING_DISCORD_SYNC:
+        embed = generico_error(
+            comando="/reserva crear",
+            motivo=(
+                "La reserva se ha creado, pero no se pudo sincronizar con Discord. "
+                "Es posible que la reserva no aparezca en el canal de reservas. "
+                "Si no aparece, contacta a un archivista para que la sincronice manualmente."
+            ),
+        )
+
+    return embed
+
+
+def embed_reserva_crear_log(
+    resultado: EjecucionReservaCrear, autor: User | Member
+) -> Embed:
+    if (
+        resultado.estado is not EstadoReservaCrearConfirmar.CONFIRMED
+        or resultado.id_reserva is None
+        or resultado.id_mensaje is None
+    ):
+        raise ValueError("El log de creación requiere una reserva confirmada.")
+
+    solicitud: SolicitudReserva = resultado.solicitud
+    descripcion = (
+        f"- **Personaje:** {solicitud.nombre_personaje}\n"
+        f"- **Canal destino:** <#{solicitud.id_canal_esperado}>\n"
+        f"- **Mensaje:** {resultado.id_mensaje}\n"
+        f"- **Expira en:** {fecha_a_str(solicitud.fecha_expiracion)}"
+    )
+    return generico_log(
+        accion=AccionesLogs.CREATE,
+        titulo=f"Nueva reserva para la obra {solicitud.nombre_obra}",
+        descripcion=descripcion,
+        autor=autor,
+        id_operacion=resultado.id_reserva,
+        miniatura=solicitud.imagen.url,
+    )
+
+
+def embed_reserva_eliminar(resultado: ResultadoServicioEliminarReserva) -> Embed:
+    if resultado.estado == EstadoServicioReservaEliminar.SUCESS and resultado.reserva:
+        descripcion = (
+            f"- **Nombre de la reserva**: {resultado.reserva.nombre_personaje}\n"
+            f"- **Obra asociada**: {resultado.reserva.nombre_obra}\n"
+            f"- **Expiraba en:** {fecha_a_str(resultado.reserva.fecha_expiracion)}\n\n"
+            "Esta acción no se puede revertir."
+        )
+        return generico_advertencia(mensaje=descripcion, titulo="¿Eliminar reserva?")
+
+    else:
+        return generico_error(
+            comando="/reserva eliminar",
+            motivo="La reserva proporcionada no existe o no te pertenece.",
+        )
