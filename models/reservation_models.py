@@ -35,6 +35,13 @@ class EstadoServicioReservaEliminar(Enum):
     ERROR_NOT_OWN = "ERROR_NOT_OWN"
 
 
+class EstadoEjecucionReservaEliminar(Enum):
+    CANCELLED_AND_SYNCED = "CANCELLED_AND_SYNCED"
+    CANCELLED_PENDING_SYNC = "CANCELLED_PENDING_SYNC"
+    CANCELLED_WITHOUT_MESSAGE = "CANCELLED_WITHOUT_MESSAGE"
+    NOT_CANCELLABLE = "NOT_CANCELLABLE"
+
+
 @dataclass
 class DatosReserva:
     id_reserva: int
@@ -46,6 +53,7 @@ class DatosReserva:
 
     fecha_reserva: date
     fecha_expiracion: date
+    fecha_estado: date
     estado: EstadoReserva
 
     enlace_imagen: str
@@ -136,6 +144,50 @@ class ResultadoServicioEliminarReserva:
             raise ValueError("Se necesita una reserva a eliminar.")
         elif self.estado != EstadoServicioReservaEliminar.SUCESS and self.reserva:
             raise ValueError("Un error no puede traer una reserva.")
+
+
+@dataclass
+class EjecucionReservaEliminar:
+    estado: EstadoEjecucionReservaEliminar
+    reserva: DatosReserva
+
+    def __post_init__(self):
+        if (
+            self.estado
+            in {
+                EstadoEjecucionReservaEliminar.CANCELLED_AND_SYNCED,
+                EstadoEjecucionReservaEliminar.CANCELLED_PENDING_SYNC,
+                EstadoEjecucionReservaEliminar.CANCELLED_WITHOUT_MESSAGE,
+            }
+            and self.reserva.estado is not EstadoReserva.CANCELADA
+        ):
+            raise ValueError(
+                "Una reserva cancelada debe conservar el estado CANCELADA."
+            )
+
+        if (
+            self.estado is EstadoEjecucionReservaEliminar.CANCELLED_AND_SYNCED
+            and self.reserva.id_mensaje is None
+        ):
+            raise ValueError(
+                "Una reserva sincronizada debe tener un ID de mensaje."
+            )
+
+        if (
+            self.estado is EstadoEjecucionReservaEliminar.CANCELLED_WITHOUT_MESSAGE
+            and self.reserva.id_mensaje is not None
+        ):
+            raise ValueError(
+                "Una cancelación sin mensaje no puede tener un ID de mensaje."
+            )
+
+        if (
+            self.estado is EstadoEjecucionReservaEliminar.CANCELLED_PENDING_SYNC
+            and self.reserva.id_mensaje is None
+        ):
+            raise ValueError(
+                "Una sincronización pendiente debe tener un ID de mensaje."
+            )
 
 
 @dataclass

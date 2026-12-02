@@ -10,6 +10,8 @@ from embeds.embed_base import (
 from models.reservation_models import (
     DatosReserva,
     EjecucionReservaCrear,
+    EjecucionReservaEliminar,
+    EstadoEjecucionReservaEliminar,
     EstadoReserva,
     EstadoReservaCrearConfirmar,
     EstadoServicioReservaCrear,
@@ -50,9 +52,7 @@ def embed_reserva(reserva: DatosReserva) -> Embed:
             f"- **Fecha de expiración**: {fecha_a_str(reserva.fecha_expiracion)}"
         )
     elif reserva.estado == EstadoReserva.CANCELADA:
-        embed.description = (
-            f"Reserva cancelada el {fecha_a_str(reserva.fecha_expiracion)}"
-        )
+        embed.description = f"Reserva cancelada el {fecha_a_str(reserva.fecha_estado)}"
     elif reserva.estado == EstadoReserva.CONGELADA:
         embed.description = (
             f"- **__Estado__**: {reserva.estado.value}\n\n"
@@ -171,6 +171,60 @@ def embed_reserva_crear_log(
         autor=autor,
         id_operacion=resultado.id_reserva,
         miniatura=solicitud.imagen.url,
+    )
+
+
+def embed_reserva_eliminar_resultado(resultado: EjecucionReservaEliminar) -> Embed:
+    if resultado.estado == EstadoEjecucionReservaEliminar.CANCELLED_AND_SYNCED:
+        embed = generico_exito(mensaje="La reserva se ha cancelado correctamente.")
+
+    elif resultado.estado == EstadoEjecucionReservaEliminar.CANCELLED_PENDING_SYNC:
+        embed = generico_advertencia(
+            mensaje=(
+                "La reserva se ha cancelado correctamente, pero no se pudo sincronizar con Discord.\n"
+                "Es posible que la reserva aún aparezca en el canal de reservas sin cambios.\n\n"
+                "Notifica al staff sobre esto."
+            ),
+            titulo="Reserva cancelada con detalle",
+        )
+    elif resultado.estado == EstadoEjecucionReservaEliminar.CANCELLED_WITHOUT_MESSAGE:
+        embed = generico_advertencia(
+            mensaje=(
+                "La reserva se ha cancelado correctamente, pero parece que no tenía un mensaje en Discord asociado. \n\n"
+                "Notifica al staff sobre esto."
+            ),
+            titulo="Reserva cancelada con detalle",
+        )
+    elif resultado.estado == EstadoEjecucionReservaEliminar.NOT_CANCELLABLE:
+        embed = generico_error(
+            comando="/reserva eliminar",
+            motivo="No puedes cancelar esta reserva porque no existe o no te pertenece.",
+        )
+
+    return embed
+
+
+def embed_reserva_eliminar_log(
+    reserva: DatosReserva, autor: User | Member | None = None
+) -> Embed:
+    if reserva.estado is not EstadoReserva.CANCELADA or reserva.id_mensaje is None:
+        raise ValueError("El log requiere una reserva cancelada y sincronizada.")
+
+    descripcion = (
+        f"- **Personaje:** {reserva.nombre_personaje}\n"
+        f"- **Obra:** {reserva.nombre_obra}\n"
+        f"- **Propietario:** <@{reserva.id_propietario}> (ID {reserva.id_propietario})\n"
+        f"- **Canal:** <#{reserva.id_hilo}>\n"
+        f"- **Mensaje:** {reserva.id_mensaje}\n"
+        f"- **Cancelada el:** {fecha_a_str(reserva.fecha_estado)}"
+    )
+    return generico_log(
+        accion=AccionesLogs.EDIT,
+        titulo="Reserva cancelada",
+        descripcion=descripcion,
+        autor=autor,
+        id_operacion=reserva.id_reserva,
+        miniatura=reserva.enlace_imagen,
     )
 
 

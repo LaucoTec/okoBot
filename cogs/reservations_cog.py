@@ -100,6 +100,7 @@ class ReservaCog(commands.Cog):
     async def eliminar_reserva(
         self, interaction: discord.Interaction[OkoBot], reserva: str
     ):
+        await interaction.response.defer(ephemeral=True)
         resultado = await servicio_reservas_eliminar(
             bot=interaction.client, autor=interaction.user, reserva_nombre=reserva
         )
@@ -110,11 +111,11 @@ class ReservaCog(commands.Cog):
                 reserva=resultado.reserva,
                 interaction=interaction,
             )
-            await interaction.response.send_message(
+            await interaction.edit_original_response(
                 content="Eliminando una reserva", embed=embed, view=view
             )
         else:
-            await interaction.response.send_message(
+            await interaction.edit_original_response(
                 content="Eliminando una reserva", embed=embed
             )
 

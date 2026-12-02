@@ -12,7 +12,6 @@ from embeds.daily_task_embeds import (
     log_sincronizacion_obras,
 )
 from logs.loggers import audit_logger, bot_logger, db_logger
-from models.db_models import SincronizacionReserva
 from services.tasks.expired_records import (
     ResultadoLimpiezaRegistros,
     detectar_registros_antiguos,
@@ -188,16 +187,6 @@ async def servicio_actualizar_estados_reservas(
                 reserva.id_reserva, reserva.estado_nuevo.value
             ):
                 reservas_por_expirar.append(reserva)
-                try:
-                    bot.bd.reservas.actualizar_sincronizacion_reserva(
-                        id_reserva=reserva.id_reserva,
-                        nuevo_estado=SincronizacionReserva.DESINCRONIZADO,
-                    )
-                except Error:
-                    db_logger.error(
-                        f"No se pudo actualizar la sincronización de la reserva {reserva.nombre_reserva} con ID {reserva.id_reserva}.",
-                        exc_info=True,
-                    )
         except Error:
             db_logger.error(
                 f"No se pudo actualizar el estado de la reserva {reserva.nombre_reserva} con ID {reserva.id_reserva}.",
@@ -211,16 +200,6 @@ async def servicio_actualizar_estados_reservas(
                 reserva.id_reserva, reserva.estado_nuevo.value
             ):
                 reservas_vencidas.append(reserva)
-                try:
-                    bot.bd.reservas.actualizar_sincronizacion_reserva(
-                        id_reserva=reserva.id_reserva,
-                        nuevo_estado=SincronizacionReserva.DESINCRONIZADO,
-                    )
-                except Error:
-                    db_logger.error(
-                        f"No se pudo actualizar la sincronización de la reserva {reserva.nombre_reserva} con ID {reserva.id_reserva}.",
-                        exc_info=True,
-                    )
         except Error:
             db_logger.error(
                 f"No se pudo actualizar el estado de la reserva {reserva.nombre_reserva} con ID {reserva.id_reserva}.",
@@ -231,12 +210,14 @@ async def servicio_actualizar_estados_reservas(
     cambios = EjecucionActualizacionEstado(
         reservas_por_expirar=reservas_por_expirar,
         reservas_vencidas=reservas_vencidas,
+        reservas_por_sincronizar=resultado.reservas_por_sincronizar,
     )
     actualizaciones = await actualizar_mensajes_estado_reserva(cambios, bot)
 
     return EjecucionActualizacionEstado(
         reservas_por_expirar=actualizaciones.reservas_por_expirar,
         reservas_vencidas=actualizaciones.reservas_vencidas,
+        reservas_por_sincronizar=actualizaciones.reservas_por_sincronizar,
     )
 
 
@@ -248,6 +229,9 @@ async def servicio_log_actualizar_estados_reservas(
 
     bot_logger.info(f"Reservas por expirar: {reservas_por_expirar}")
     bot_logger.info(f"Reservas vencidas: {reservas_vencidas}")
+    bot_logger.info(
+        f"Reservas sincronizadas desde estado pendiente: {len(resultado.reservas_por_sincronizar)}"
+    )
 
     for cambio in resultado.reservas_por_expirar + resultado.reservas_vencidas:
         audit_logger.info(

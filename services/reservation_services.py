@@ -3,7 +3,6 @@ from sqlite3 import SQLITE_CONSTRAINT_UNIQUE, Error, IntegrityError
 
 from discord import (
     Attachment,
-    Embed,
     HTTPException,
     Member,
     Message,
@@ -12,16 +11,18 @@ from discord import (
 )
 from rapidfuzz import fuzz, process
 
-from config import ID_REPOSITORIO, OkoBot
+from config import ID_LOGS_RESERVAS, ID_REPOSITORIO, OkoBot
 from db.database import BaseDeDatos
-from embeds.embed_base import generico_cancelar, generico_exito
-from embeds.reservation_embeds import embed_reserva
+from embeds.reservation_embeds import embed_reserva, embed_reserva_eliminar_log
 from logs.loggers import audit_logger, bot_logger
+from models.db_models import SincronizacionReserva
 from models.reservation_models import (
     DatosReserva,
     EjecucionReservaCrear,
+    EjecucionReservaEliminar,
     EstadoReserva,
     EstadoReservaCrearConfirmar,
+    EstadoEjecucionReservaEliminar,
     EstadoServicioReservaCrear,
     EstadoServicioReservaEliminar,
     ResultadoServicioCrearReserva,
@@ -62,6 +63,7 @@ async def obtener_datos_reserva(bot: OkoBot, id_reserva: int) -> DatosReserva | 
         nombre_obra=obra["nombre_obra"],
         fecha_reserva=timestamp_sqlite_a_cdmx(reserva["fecha_reserva"]).date(),
         fecha_expiracion=fecha_iso_a_fecha(reserva["fecha_expiracion"]),
+        fecha_estado=timestamp_sqlite_a_cdmx(reserva["fecha_estado"]).date(),
         estado=EstadoReserva(reserva["estado"]),
         enlace_imagen=reserva["enlace_imagen"],
         id_hilo=reserva["id_hilo"],
@@ -105,7 +107,9 @@ def servicio_rerserva_autocompletar_obra(
 def servicio_reserva_autocompletar_reserva(
     bd: BaseDeDatos, current: str, autor: int
 ) -> list[app_commands.Choice[str]]:
-    todasReservas = bd.reservas.obtener_reservas_por_usuario(id_propietario=autor)
+    todasReservas = bd.reservas.obtener_reservas_cancelables_por_usuario(
+        id_propietario=autor
+    )
     if len(current) < 2:
         return [
             app_commands.Choice(
@@ -440,7 +444,9 @@ async def servicio_reservas_eliminar(
     bot: OkoBot, autor: User | Member, reserva_nombre: str
 ) -> ResultadoServicioEliminarReserva:
 
-    reservas = bot.bd.reservas.obtener_reservas_por_usuario(id_propietario=autor.id)
+    reservas = bot.bd.reservas.obtener_reservas_cancelables_por_usuario(
+        id_propietario=autor.id
+    )
     reserva = next(
         (opcion for opcion in reservas if opcion["nombre_personaje"] == reserva_nombre),
         None,
@@ -462,42 +468,116 @@ async def servicio_reservas_eliminar(
 
 
 async def servicio_reservas_eliminar_confirmar(
-    bot: OkoBot | None = None, reserva: DatosReserva | None = None
-) -> Embed:
-    if reserva is None or bot is None:
-        return generico_cancelar(comando="/reserva eliminar")
-    else:
-        if not bot.bd.reservas.actualizar_estado_reserva(
-            id_reserva=reserva.id_reserva, nuevo_estado=EstadoReserva.CANCELADA
-        ):
-            raise RuntimeError(f"No se pudo cancelar la reserva {reserva.id_reserva}.")
-
-        audit_logger.info(
-            f"Reserva {reserva.nombre_personaje} - ID {reserva.id_reserva} para la obra {reserva.nombre_obra} cancelada por {reserva.autor_nombre} (ID {reserva.id_propietario})"
+    bot: OkoBot, reserva: DatosReserva, id_solicitante: int
+) -> EjecucionReservaEliminar:
+    if id_solicitante != reserva.id_propietario:
+        return EjecucionReservaEliminar(
+            estado=EstadoEjecucionReservaEliminar.NOT_CANCELLABLE,
+            reserva=reserva,
         )
-        reserva.estado = EstadoReserva.CANCELADA
-        reserva.fecha_expiracion = obtener_fecha_cdmx().date()
-        try:
-            canal = await obtener_canal_mensajes(bot=bot, canal_id=reserva.id_hilo)
-            if canal and reserva.id_mensaje:
-                embed = embed_reserva(reserva=reserva)
-                mensaje = await obtener_mensaje(
-                    canal=canal, mensaje_id=reserva.id_mensaje
-                )
-                if mensaje:
-                    await mensaje.edit(embed=embed)
-                else:
-                    bot_logger.warning(
-                        f"No se encontró el mensaje {reserva.id_mensaje} de la reserva"
-                    )
-            else:
-                bot_logger.warning(f"No se encontró el canal {reserva.id_hilo}")
-        except HTTPException:
-            bot_logger.error(
-                f"No se pudo actualizar el mensaje de la reserva {reserva.id_reserva}",
-                exc_info=True,
+
+    reserva_db = bot.bd.reservas.cancelar_reserva(
+        id_reserva=reserva.id_reserva,
+        id_propietario=id_solicitante,
+    )
+    if reserva_db is None:
+        return EjecucionReservaEliminar(
+            estado=EstadoEjecucionReservaEliminar.NOT_CANCELLABLE,
+            reserva=reserva,
+        )
+
+    reserva.estado = EstadoReserva.CANCELADA
+    reserva.fecha_estado = timestamp_sqlite_a_cdmx(reserva_db["fecha_estado"]).date()
+    reserva.id_mensaje = reserva_db["id_mensaje"]
+    audit_logger.info(
+        f"Reserva {reserva.nombre_personaje} - ID {reserva.id_reserva} para la obra {reserva.nombre_obra} cancelada por {reserva.autor_nombre} (ID {id_solicitante})."
+    )
+
+    if reserva.id_mensaje is None:
+        return EjecucionReservaEliminar(
+            estado=EstadoEjecucionReservaEliminar.CANCELLED_WITHOUT_MESSAGE,
+            reserva=reserva,
+        )
+
+    try:
+        canal = await obtener_canal_mensajes(bot=bot, canal_id=reserva.id_hilo)
+        if canal is None:
+            bot_logger.warning(
+                f"No se encontró el canal {reserva.id_hilo} para actualizar la reserva {reserva.id_reserva}."
             )
-            raise
-        return generico_exito(
-            mensaje=f"La reserva {reserva.nombre_personaje} ha sido cancelada."
+            return EjecucionReservaEliminar(
+                estado=EstadoEjecucionReservaEliminar.CANCELLED_PENDING_SYNC,
+                reserva=reserva,
+            )
+
+        mensaje = await obtener_mensaje(canal=canal, mensaje_id=reserva.id_mensaje)
+        if mensaje is None:
+            bot_logger.warning(
+                f"No se encontró el mensaje {reserva.id_mensaje} de la reserva {reserva.id_reserva}."
+            )
+            return EjecucionReservaEliminar(
+                estado=EstadoEjecucionReservaEliminar.CANCELLED_PENDING_SYNC,
+                reserva=reserva,
+            )
+
+        await mensaje.edit(embed=embed_reserva(reserva=reserva))
+    except HTTPException:
+        bot_logger.error(
+            f"No se pudo actualizar el mensaje de la reserva {reserva.id_reserva}; la cancelación queda pendiente de sincronización.",
+            exc_info=True,
+        )
+        return EjecucionReservaEliminar(
+            estado=EstadoEjecucionReservaEliminar.CANCELLED_PENDING_SYNC,
+            reserva=reserva,
+        )
+
+    try:
+        sincronizada = bot.bd.reservas.actualizar_sincronizacion_reserva(
+            id_reserva=reserva.id_reserva,
+            nuevo_estado=SincronizacionReserva.SINCRONIZADO,
+        )
+    except Error:
+        bot_logger.error(
+            f"El mensaje de la reserva {reserva.id_reserva} se actualizó, pero no se pudo guardar su sincronización.",
+            exc_info=True,
+        )
+        return EjecucionReservaEliminar(
+            estado=EstadoEjecucionReservaEliminar.CANCELLED_PENDING_SYNC,
+            reserva=reserva,
+        )
+
+    if not sincronizada:
+        bot_logger.error(
+            f"El mensaje de la reserva {reserva.id_reserva} se actualizó, pero no se encontró el registro para marcarlo sincronizado."
+        )
+        return EjecucionReservaEliminar(
+            estado=EstadoEjecucionReservaEliminar.CANCELLED_PENDING_SYNC,
+            reserva=reserva,
+        )
+
+    return EjecucionReservaEliminar(
+        estado=EstadoEjecucionReservaEliminar.CANCELLED_AND_SYNCED,
+        reserva=reserva,
+    )
+
+
+async def servicio_log_reserva_eliminada(
+    bot: OkoBot, reserva: DatosReserva, autor: User | Member | None = None
+) -> None:
+    try:
+        canal = await obtener_canal_mensajes(bot=bot, canal_id=ID_LOGS_RESERVAS)
+        if canal is None:
+            bot_logger.warning(
+                f"No se encontró el canal de logs de reservas con ID {ID_LOGS_RESERVAS}."
+            )
+            return
+
+        await canal.send(
+            content="Reserva cancelada.",
+            embed=embed_reserva_eliminar_log(reserva=reserva, autor=autor),
+        )
+    except HTTPException:
+        bot_logger.error(
+            f"No se pudo enviar el log de cancelación para la reserva {reserva.id_reserva}.",
+            exc_info=True,
         )

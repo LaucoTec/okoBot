@@ -4,13 +4,20 @@ import discord
 
 from config import OkoBot
 from embeds.embed_base import generico_cancelar, generico_error_comando
-from embeds.reservation_embeds import embed_reserva_crear_resultado
+from embeds.reservation_embeds import (
+    embed_reserva_crear_resultado,
+    embed_reserva_eliminar_resultado,
+)
 from logs.loggers import bot_logger
-from models.reservation_models import DatosReserva
+from models.reservation_models import (
+    DatosReserva,
+    EstadoEjecucionReservaEliminar,
+)
 from services.reservation_services import (
     SolicitudReserva,
     servicio_reservas_crear_confirmar,
     servicio_reservas_eliminar_confirmar,
+    servicio_log_reserva_eliminada,
 )
 
 
@@ -50,16 +57,40 @@ class ReservaEliminarConfirmarBoton(discord.ui.Button):
         )
 
     async def callback(self, interacttion: discord.Interaction):
-        await interacttion.response.defer()
         view = self.view
         if not isinstance(view, ReservaEliminarVista):
+            await interacttion.response.send_message(
+                "No se pudo identificar la confirmación de reserva.", ephemeral=True
+            )
             return
-        embed = await servicio_reservas_eliminar_confirmar(
-            bot=view.bot, reserva=view.reserva
+        if interacttion.user.id != view.reserva.id_propietario:
+            await interacttion.response.send_message(
+                "Solo la persona que inició la operación puede confirmar.",
+                ephemeral=True,
+            )
+            return
+        if view.procesando:
+            await interacttion.response.send_message(
+                "La cancelación ya está en proceso.", ephemeral=True
+            )
+            return
+
+        view.procesando = True
+        await interacttion.response.defer()
+        resultado = await servicio_reservas_eliminar_confirmar(
+            bot=view.bot,
+            reserva=view.reserva,
+            id_solicitante=interacttion.user.id,
         )
 
         view.apagar_botones()
-        await interacttion.edit_original_response(embed=embed, view=view)
+        if resultado.estado is EstadoEjecucionReservaEliminar.CANCELLED_AND_SYNCED:
+            await servicio_log_reserva_eliminada(
+                bot=view.bot, reserva=resultado.reserva, autor=interacttion.user
+            )
+        await interacttion.edit_original_response(
+            embed=embed_reserva_eliminar_resultado(resultado), view=None
+        )
 
 
 class ReservaCrearCancelarBoton(discord.ui.Button):
@@ -87,11 +118,25 @@ class ReservaEliminarCancelarBoton(discord.ui.Button):
     async def callback(self, interacttion: discord.Interaction):
         view = self.view
         if not isinstance(view, ReservaEliminarVista):
+            await interacttion.response.send_message(
+                "No se pudo identificar la cancelación de reserva.", ephemeral=True
+            )
             return
-        embed = await servicio_reservas_eliminar_confirmar()
+        if interacttion.user.id != view.reserva.id_propietario:
+            await interacttion.response.send_message(
+                "Solo la persona que inició la operación puede cancelarla.",
+                ephemeral=True,
+            )
+            return
+        if view.procesando:
+            await interacttion.response.send_message(
+                "La cancelación ya está en proceso.", ephemeral=True
+            )
+            return
+        embed = generico_cancelar(comando="/reserva eliminar")
 
         view.apagar_botones()
-        await interacttion.response.edit_message(embed=embed, view=view)
+        await interacttion.response.edit_message(embed=embed, view=None)
 
 
 class ReservaCrearVista(discord.ui.View):
@@ -166,6 +211,7 @@ class ReservaEliminarVista(discord.ui.View):
         self.bot = bot
         self.reserva = reserva
         self.interaction = interaction
+        self.procesando = False
         self.confirmar = ReservaEliminarConfirmarBoton()
         self.add_item(self.confirmar)
         self.cancelar = ReservaEliminarCancelarBoton()
@@ -173,8 +219,41 @@ class ReservaEliminarVista(discord.ui.View):
 
     def apagar_botones(self):
         self.clear_items()
+        self.stop()
 
     async def on_timeout(self) -> None:
-        embed = await servicio_reservas_eliminar_confirmar()
+        if self.procesando:
+            return
+
+        embed = generico_cancelar(comando="/reserva eliminar")
         self.apagar_botones()
-        await self.interaction.edit_original_response(embed=embed, view=self)
+        await self.interaction.edit_original_response(embed=embed, view=None)
+
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item[Any],
+        /,
+    ) -> None:
+        self.apagar_botones()
+        bot_logger.error(
+            f"Error no manejado en el componente {type(item).__name__} al cancelar una reserva.",
+            exc_info=(type(error), error, error.__traceback__),
+        )
+        embed = generico_error_comando(
+            descripcion=(
+                "No se pudo completar la cancelación. La reserva podría haberse "
+                "cancelado y estar pendiente de sincronización."
+            )
+        )
+        try:
+            if interaction.response.is_done():
+                await interaction.edit_original_response(embed=embed, view=None)
+            else:
+                await interaction.response.edit_message(embed=embed, view=None)
+        except discord.HTTPException:
+            bot_logger.error(
+                "No se pudo mostrar el error de cancelación de reserva.",
+                exc_info=True,
+            )

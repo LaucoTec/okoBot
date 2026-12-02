@@ -3,6 +3,7 @@ from sqlite3 import Row
 
 from config import OkoBot
 from models.db_models import SincronizacionFicha, SincronizacionReserva
+from models.reservation_models import EstadoReserva
 from utils.discord_utils import es_huerfano
 
 
@@ -33,6 +34,13 @@ async def _obtener_ids_invalidos(
         id_mensaje = registro["id_mensaje"]
         id_hilo = registro["id_hilo"]
         sincronizacion = registro["sincronizado"]
+
+        if campo_id == "id_reserva" and EstadoReserva(registro["estado"]) in {
+            EstadoReserva.CANCELADA,
+            EstadoReserva.VENCIDA,
+            EstadoReserva.CONGELADA,
+        }:
+            continue
 
         if (
             campo_id == "id_reserva"
