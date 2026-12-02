@@ -15,10 +15,19 @@ from models.reservation_models import (
 )
 from services.reservation_services import (
     SolicitudReserva,
+    servicio_log_reserva_eliminada,
     servicio_reservas_crear_confirmar,
     servicio_reservas_eliminar_confirmar,
-    servicio_log_reserva_eliminada,
 )
+from utils.time_utils import fecha_a_str
+
+COLORES_LISTAR = [
+    0x315C9B,
+    0x397DB5,
+    0x5969B5,
+    0x7959AD,
+    0x984F9D,
+]
 
 
 class ReservaCrearConfirmarBoton(discord.ui.Button):
@@ -256,4 +265,35 @@ class ReservaEliminarVista(discord.ui.View):
             bot_logger.error(
                 "No se pudo mostrar el error de cancelación de reserva.",
                 exc_info=True,
+            )
+
+
+class ReservaListarVista(discord.ui.LayoutView):
+    def __init__(self, reservas: list[DatosReserva]):
+        super().__init__(timeout=None)
+
+        if not reservas:
+            self.add_item(
+                discord.ui.Container(
+                    discord.ui.TextDisplay("No hay reservas activas para mostrar."),
+                    accent_colour=COLORES_LISTAR[0],
+                )
+            )
+            return
+
+        for indice, reserva in enumerate(reservas):
+            detalles = discord.ui.TextDisplay(
+                f"## {reserva.nombre_personaje}\n"
+                f"**Obra:** {reserva.nombre_obra}\n"
+                f"**Expira el:** {fecha_a_str(reserva.fecha_expiracion)}"
+            )
+            miniatura = discord.ui.Thumbnail(
+                reserva.enlace_imagen,
+                description=f"Apariencia de {reserva.nombre_personaje}",
+            )
+            self.add_item(
+                discord.ui.Container(
+                    discord.ui.Section(detalles, accessory=miniatura),
+                    accent_colour=COLORES_LISTAR[indice],
+                )
             )

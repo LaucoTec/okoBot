@@ -14,8 +14,13 @@ from services.reservation_services import (
     servicio_reserva_autocompletar_reserva,
     servicio_reservas_crear,
     servicio_reservas_eliminar,
+    servicio_reservas_listar,
 )
-from views.reserva_views import ReservaCrearVista, ReservaEliminarVista
+from views.reserva_views import (
+    ReservaCrearVista,
+    ReservaEliminarVista,
+    ReservaListarVista,
+)
 
 
 async def autocompletar_obra(
@@ -118,6 +123,27 @@ class ReservaCog(commands.Cog):
             await interaction.edit_original_response(
                 content="Eliminando una reserva", embed=embed
             )
+
+    @reservationGroup.command(
+        name="listar", description="Lista las reservas disponibles de un usuario"
+    )
+    @app_commands.describe(usuario="Usuario para ver sus reservas")
+    async def listar_reservas(
+        self,
+        interaction: discord.Interaction[OkoBot],
+        usuario: discord.User | discord.Member | None = None,
+    ):
+        if usuario is None:
+            usuario = interaction.user
+
+        await interaction.response.send_message(
+            view=ReservaListarVista(
+                reservas=await servicio_reservas_listar(
+                    bot=interaction.client, usuario=usuario
+                )
+            ),
+            ephemeral=True,
+        )
 
     async def cog_app_command_error(
         self, interaction: discord.Interaction, error: app_commands.AppCommandError

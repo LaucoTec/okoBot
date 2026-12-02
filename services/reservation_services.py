@@ -20,9 +20,9 @@ from models.reservation_models import (
     DatosReserva,
     EjecucionReservaCrear,
     EjecucionReservaEliminar,
+    EstadoEjecucionReservaEliminar,
     EstadoReserva,
     EstadoReservaCrearConfirmar,
-    EstadoEjecucionReservaEliminar,
     EstadoServicioReservaCrear,
     EstadoServicioReservaEliminar,
     ResultadoServicioCrearReserva,
@@ -581,3 +581,19 @@ async def servicio_log_reserva_eliminada(
             f"No se pudo enviar el log de cancelación para la reserva {reserva.id_reserva}.",
             exc_info=True,
         )
+
+
+async def servicio_reservas_listar(
+    bot: OkoBot, usuario: User | Member
+) -> list[DatosReserva]:
+    reservas = bot.bd.reservas.obtener_reservas_activas_por_usuario(
+        id_propietario=usuario.id
+    )
+    lista_reservas = []
+    for reserva in reservas:
+        datos_reserva = await obtener_datos_reserva(
+            bot=bot, id_reserva=reserva["id_reserva"]
+        )
+        if datos_reserva:
+            lista_reservas.append(datos_reserva)
+    return lista_reservas
