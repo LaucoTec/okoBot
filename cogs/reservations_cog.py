@@ -20,19 +20,19 @@ from models.reservation_models import (
     EstadoEjecucionReservaMover,
 )
 from services.reservation_services import (
-    servicio_rerserva_autocompletar_obra,
-    servicio_obra_destino_autocompletar,
-    servicio_reserva_autocompletar_reserva,
-    servicio_reserva_autocompletar_veri,
-    servicio_reserva_autocompletar_mover,
-    servicio_reservas_crear,
-    servicio_reservas_eliminar,
-    servicio_reservas_eliminar_veri,
-    servicio_reservas_mover,
-    servicio_reservas_listar,
     servicio_log_reserva_eliminada_veri,
     servicio_log_reserva_movida,
     servicio_log_reserva_renovada,
+    servicio_obra_destino_autocompletar,
+    servicio_rerserva_autocompletar_obra,
+    servicio_reserva_autocompletar_mover,
+    servicio_reserva_autocompletar_reserva,
+    servicio_reserva_autocompletar_veri,
+    servicio_reservas_crear,
+    servicio_reservas_eliminar,
+    servicio_reservas_eliminar_veri,
+    servicio_reservas_listar,
+    servicio_reservas_mover,
     servicio_reservas_renovar,
 )
 from views.reserva_views import (
@@ -196,8 +196,7 @@ class ReservaCog(commands.Cog):
         )
         if (
             resultado is not None
-            and resultado.estado
-            is not EstadoEjecucionReservaEliminar.NOT_CANCELLABLE
+            and resultado.estado is not EstadoEjecucionReservaEliminar.NOT_CANCELLABLE
         ):
             await servicio_log_reserva_eliminada_veri(
                 bot=interaction.client,
@@ -269,9 +268,7 @@ class ReservaCog(commands.Cog):
             ephemeral=True,
         )
 
-    @reservationGroup.command(
-        name="renovar", description="Renueva una reserva propia"
-    )
+    @reservationGroup.command(name="renovar", description="Renueva una reserva propia")
     @app_commands.describe(reserva="Reserva propia que deseas renovar")
     @app_commands.autocomplete(reserva=autocompletar_reserva)
     @app_commands.checks.cooldown(
@@ -292,9 +289,7 @@ class ReservaCog(commands.Cog):
                 resultado=resultado,
                 autor=interaction.user,
             )
-        await interaction.edit_original_response(
-            embed=embed_reserva_renovar(resultado)
-        )
+        await interaction.edit_original_response(embed=embed_reserva_renovar(resultado))
 
     async def cog_app_command_error(
         self, interaction: discord.Interaction, error: app_commands.AppCommandError
@@ -312,9 +307,7 @@ class ReservaCog(commands.Cog):
             for segundos_por_unidad, singular, plural in unidades:
                 cantidad, tiempo = divmod(tiempo, segundos_por_unidad)
                 if cantidad:
-                    partes.append(
-                        f"{cantidad} {singular if cantidad == 1 else plural}"
-                    )
+                    partes.append(f"{cantidad} {singular if cantidad == 1 else plural}")
                 if len(partes) == 2:
                     break
             espera = ", ".join(partes) or "menos de un segundo"
