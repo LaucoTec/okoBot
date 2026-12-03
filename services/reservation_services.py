@@ -16,6 +16,7 @@ from config import ID_LOGS_RESERVAS, ID_REPOSITORIO, OkoBot
 from db.database import BaseDeDatos
 from embeds.reservation_embeds import (
     embed_reserva,
+    embed_reserva_crear_log,
     embed_reserva_eliminar_log,
     embed_reserva_eliminar_veri_log,
     embed_reserva_mover_log,
@@ -506,6 +507,32 @@ async def servicio_reservas_crear_confirmar(
         id_reserva=id_reserva,
         id_mensaje=mensaje.id,
     )
+
+
+async def servicio_log_reserva_creada(
+    bot: OkoBot, resultado: EjecucionReservaCrear, autor: User | Member
+) -> None:
+    if resultado.estado is not EstadoReservaCrearConfirmar.CONFIRMED:
+        raise ValueError("El log requiere una reserva creada correctamente.")
+
+    try:
+        canal = await obtener_canal_mensajes(bot=bot, canal_id=ID_LOGS_RESERVAS)
+        if canal is None:
+            bot_logger.warning(
+                f"No se encontró el canal de logs de reservas con ID {ID_LOGS_RESERVAS}."
+            )
+            return
+
+        await canal.send(
+            content="Reserva creada.",
+            embed=embed_reserva_crear_log(resultado=resultado, autor=autor),
+        )
+    except HTTPException:
+        bot_logger.error(
+            f"No se pudo enviar el log de creación para la reserva "
+            f"{resultado.id_reserva}.",
+            exc_info=True,
+        )
 
 
 async def _eliminar_mensaje_no_vinculado(mensaje: Message, id_reserva: int) -> bool:

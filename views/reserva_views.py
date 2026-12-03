@@ -12,9 +12,11 @@ from logs.loggers import bot_logger
 from models.reservation_models import (
     DatosReserva,
     EstadoEjecucionReservaEliminar,
+    EstadoReservaCrearConfirmar,
 )
 from services.reservation_services import (
     SolicitudReserva,
+    servicio_log_reserva_creada,
     servicio_log_reserva_eliminada,
     servicio_reservas_crear_confirmar,
     servicio_reservas_eliminar_confirmar,
@@ -52,6 +54,11 @@ class ReservaCrearConfirmarBoton(discord.ui.Button):
         resultado = await servicio_reservas_crear_confirmar(
             bot=view.bot, reserva=view.reserva
         )
+
+        if resultado.estado is EstadoReservaCrearConfirmar.CONFIRMED:
+            await servicio_log_reserva_creada(
+                bot=view.bot, resultado=resultado, autor=interacttion.user
+            )
 
         view.apagar_botones()
         await interacttion.edit_original_response(
