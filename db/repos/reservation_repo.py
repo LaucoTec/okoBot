@@ -130,6 +130,35 @@ class RepoReservas(AsistenteDeConsultas):
             ),
         )
 
+    def obtener_reservas_cancelables(self) -> list[sql.Row]:
+        """Obtiene todas las reservas que pueden ser canceladas por un verificador."""
+
+        return self.consulta_todos(
+            """
+            SELECT * FROM reservas
+            WHERE estado IN (?, ?)
+            ORDER BY fecha_reserva DESC;
+            """,
+            (EstadoReserva.ACTIVA.value, EstadoReserva.POR_EXPIRAR.value),
+        )
+
+    def obtener_reserva_cancelable_por_nombre(self, nombre: str) -> sql.Row | None:
+        """Obtiene una reserva cancelable por su nombre normalizado."""
+
+        return self.consulta_uno(
+            """
+            SELECT * FROM reservas
+            WHERE nombre_normalizado = ? AND estado IN (?, ?)
+            ORDER BY fecha_reserva DESC
+            LIMIT 1;
+            """,
+            (
+                normalizar_texto(nombre),
+                EstadoReserva.ACTIVA.value,
+                EstadoReserva.POR_EXPIRAR.value,
+            ),
+        )
+
     def obtener_reservas_por_obra(self, id_obra: int) -> list[sql.Row]:
         """Obtiene todas las reservas de una obra específica, ordenadas por fecha de reserva descendente."""
 

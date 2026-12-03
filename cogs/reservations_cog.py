@@ -5,20 +5,25 @@ from discord import app_commands
 from discord.app_commands import CommandOnCooldown, MissingRole
 from discord.ext import commands
 
-from config import OkoBot
+from config import ID_VERIFICADOR, OkoBot
 from embeds.embed_base import generico_error_comando
 from embeds.reservation_embeds import (
     embed_reserva_crear,
     embed_reserva_eliminar,
+    embed_reserva_eliminar_resultado,
     embed_reserva_renovar,
 )
 from logs.loggers import bot_logger, db_logger
+from models.reservation_models import EstadoEjecucionReservaEliminar
 from services.reservation_services import (
     servicio_rerserva_autocompletar_obra,
     servicio_reserva_autocompletar_reserva,
+    servicio_reserva_autocompletar_veri,
     servicio_reservas_crear,
     servicio_reservas_eliminar,
+    servicio_reservas_eliminar_veri,
     servicio_reservas_listar,
+    servicio_log_reserva_eliminada_veri,
     servicio_log_reserva_renovada,
     servicio_reservas_renovar,
 )
@@ -43,6 +48,14 @@ async def autocompletar_reserva(
     bd = interaction.client.bd
     return servicio_reserva_autocompletar_reserva(
         bd=bd, current=current, autor=interaction.user.id
+    )
+
+
+async def autocompletar_reserva_veri(
+    interaction: discord.Interaction[OkoBot], current: str
+) -> list[app_commands.Choice[str]]:
+    return servicio_reserva_autocompletar_veri(
+        bd=interaction.client.bd, current=current
     )
 
 
@@ -129,6 +142,45 @@ class ReservaCog(commands.Cog):
             await interaction.edit_original_response(
                 content="Eliminando una reserva", embed=embed
             )
+
+    @reservationGroup.command(
+        name="eliminar_veri",
+        description="Cancela una reserva como Archivista",
+    )
+    @app_commands.describe(
+        reserva="Reserva cancelable de cualquier usuario",
+        motivo="Motivo de la cancelación",
+    )
+    @app_commands.autocomplete(reserva=autocompletar_reserva_veri)
+    @app_commands.checks.cooldown(1, 60.0, key=lambda interaction: interaction.user.id)
+    @app_commands.checks.has_role(ID_VERIFICADOR)
+    async def eliminar_reserva_veri(
+        self,
+        interaction: discord.Interaction[OkoBot],
+        reserva: str,
+        motivo: app_commands.Range[str, 1, 1000],
+    ):
+        await interaction.response.defer(ephemeral=True)
+        resultado = await servicio_reservas_eliminar_veri(
+            bot=interaction.client,
+            autor=interaction.user,
+            reserva_nombre=reserva,
+            motivo=motivo,
+        )
+        if (
+            resultado is not None
+            and resultado.estado
+            is not EstadoEjecucionReservaEliminar.NOT_CANCELLABLE
+        ):
+            await servicio_log_reserva_eliminada_veri(
+                bot=interaction.client,
+                resultado=resultado,
+                autor=interaction.user,
+                motivo=motivo,
+            )
+        await interaction.edit_original_response(
+            embed=embed_reserva_eliminar_resultado(resultado)
+        )
 
     @reservationGroup.command(
         name="listar", description="Lista las reservas disponibles de un usuario"

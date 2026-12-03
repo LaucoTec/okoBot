@@ -176,7 +176,15 @@ def embed_reserva_crear_log(
     )
 
 
-def embed_reserva_eliminar_resultado(resultado: EjecucionReservaEliminar) -> Embed:
+def embed_reserva_eliminar_resultado(
+    resultado: EjecucionReservaEliminar | None,
+) -> Embed:
+    if resultado is None:
+        return generico_error(
+            comando="/reservas eliminar_veri",
+            motivo="No se encontró una reserva cancelable con ese nombre.",
+        )
+
     if resultado.estado == EstadoEjecucionReservaEliminar.CANCELLED_AND_SYNCED:
         embed = generico_exito(mensaje="La reserva se ha cancelado correctamente.")
 
@@ -200,7 +208,7 @@ def embed_reserva_eliminar_resultado(resultado: EjecucionReservaEliminar) -> Emb
     elif resultado.estado == EstadoEjecucionReservaEliminar.NOT_CANCELLABLE:
         embed = generico_error(
             comando="/reserva eliminar",
-            motivo="No puedes cancelar esta reserva porque no existe o no te pertenece.",
+            motivo="No se encontró una reserva cancelable con ese nombre.",
         )
 
     return embed
@@ -288,7 +296,9 @@ def embed_reserva_renovar_log(
 
 
 def embed_reserva_eliminar_log(
-    reserva: DatosReserva, autor: User | Member | None = None
+    reserva: DatosReserva,
+    autor: User | Member | None = None,
+    sincronizacion_reintentada: bool = False,
 ) -> Embed:
     if reserva.estado is not EstadoReserva.CANCELADA or reserva.id_mensaje is None:
         raise ValueError("El log requiere una reserva cancelada y sincronizada.")
@@ -301,9 +311,52 @@ def embed_reserva_eliminar_log(
         f"- **Mensaje:** {reserva.id_mensaje}\n"
         f"- **Cancelada el:** {fecha_a_str(reserva.fecha_estado)}"
     )
+    if sincronizacion_reintentada:
+        descripcion += "\n- **Sincronización:** Completada tras reintento automático"
     return generico_log(
         accion=AccionesLogs.EDIT,
-        titulo="Reserva cancelada",
+        titulo=(
+            "Sincronización de cancelación completada"
+            if sincronizacion_reintentada
+            else "Reserva cancelada"
+        ),
+        descripcion=descripcion,
+        autor=autor,
+        id_operacion=reserva.id_reserva,
+        miniatura=reserva.enlace_imagen,
+    )
+
+
+def embed_reserva_eliminar_veri_log(
+    resultado: EjecucionReservaEliminar,
+    autor: User | Member,
+    motivo: str,
+) -> Embed:
+    if resultado.estado is EstadoEjecucionReservaEliminar.NOT_CANCELLABLE:
+        raise ValueError("El log requiere una reserva cancelada.")
+
+    reserva = resultado.reserva
+    if resultado.estado is EstadoEjecucionReservaEliminar.CANCELLED_AND_SYNCED:
+        sincronizacion = "Sincronizada"
+    elif resultado.estado is EstadoEjecucionReservaEliminar.CANCELLED_PENDING_SYNC:
+        sincronizacion = "Pendiente de sincronización"
+    else:
+        sincronizacion = "Sin mensaje asociado"
+
+    mensaje = str(reserva.id_mensaje) if reserva.id_mensaje is not None else "No asociado"
+    descripcion = (
+        f"- **Personaje:** {reserva.nombre_personaje}\n"
+        f"- **Obra:** {reserva.nombre_obra}\n"
+        f"- **Propietario:** <@{reserva.id_propietario}> (ID {reserva.id_propietario})\n"
+        f"- **Canal:** <#{reserva.id_hilo}>\n"
+        f"- **Mensaje:** {mensaje}\n"
+        f"- **Cancelada el:** {fecha_a_str(reserva.fecha_estado)}\n"
+        f"- **Motivo:** {motivo}\n"
+        f"- **Sincronización:** {sincronizacion}"
+    )
+    return generico_log(
+        accion=AccionesLogs.EDIT,
+        titulo="Reserva cancelada por Archivista",
         descripcion=descripcion,
         autor=autor,
         id_operacion=reserva.id_reserva,

@@ -239,7 +239,9 @@ async def actualizar_mensajes_estado_reserva(
                 sincronizadas.append(cambio)
                 if datos_reserva.estado == EstadoReserva.CANCELADA:
                     await servicio_log_reserva_eliminada(
-                        bot=bot, reserva=datos_reserva
+                        bot=bot,
+                        reserva=datos_reserva,
+                        sincronizacion_reintentada=True,
                     )
             elif cambio.estado_nuevo == EstadoReserva.POR_EXPIRAR:
                 por_expirar.append(cambio)
