@@ -6,6 +6,7 @@ from discord import (
     HTTPException,
     Member,
     Message,
+    NotFound,
     User,
     app_commands,
 )
@@ -17,16 +18,19 @@ from embeds.reservation_embeds import (
     embed_reserva,
     embed_reserva_eliminar_log,
     embed_reserva_eliminar_veri_log,
+    embed_reserva_mover_log,
     embed_reserva_renovar_log,
 )
-from logs.loggers import audit_logger, bot_logger
+from logs.loggers import audit_logger, bot_logger, db_logger
 from models.db_models import SincronizacionReserva
 from models.reservation_models import (
     DatosReserva,
     EjecucionReservaCrear,
     EjecucionReservaEliminar,
+    EjecucionReservaMover,
     EjecucionReservaRenovar,
     EstadoEjecucionReservaEliminar,
+    EstadoEjecucionReservaMover,
     EstadoEjecucionReservaRenovar,
     EstadoReserva,
     EstadoReservaCrearConfirmar,
@@ -45,6 +49,8 @@ from utils.time_utils import (
     obtener_fecha_cdmx,
     timestamp_sqlite_a_cdmx,
 )
+
+ID_OBRA_INFO_SOLICITUDES = 9
 
 
 async def obtener_datos_reserva(bot: OkoBot, id_reserva: int) -> DatosReserva | None:
@@ -103,11 +109,57 @@ def servicio_rerserva_autocompletar_obra(
             todasObras = bd.obras.buscar_obras_por_nombre_normalizado(current)
 
     if not todasObras:
-        return []
+        obra_default = bd.obras.obtener_obra_por_id(id_obra=ID_OBRA_INFO_SOLICITUDES)
+        if obra_default is None:
+            raise RuntimeError(
+                "No se encontró la obra predeterminada Info y solicitudes "
+                f"(ID {ID_OBRA_INFO_SOLICITUDES})."
+            )
+        todasObras = [obra_default]
 
     return [
         app_commands.Choice(name=obra["nombre_obra"], value=obra["nombre_obra"])
         for obra in todasObras[:25]
+    ]
+
+
+def servicio_reserva_autocompletar_mover(
+    bd: BaseDeDatos, current: str
+) -> list[app_commands.Choice[str]]:
+    reservas = bd.reservas.obtener_reservas_por_obra(id_obra=ID_OBRA_INFO_SOLICITUDES)
+    texto = normalizar_texto(current)
+    if texto:
+        reservas = [
+            reserva
+            for reserva in reservas
+            if texto in normalizar_texto(reserva["nombre_personaje"])
+        ]
+
+    return [
+        app_commands.Choice(
+            name=reserva["nombre_personaje"],
+            value=reserva["nombre_personaje"],
+        )
+        for reserva in reservas[:25]
+    ]
+
+
+def servicio_obra_destino_autocompletar(
+    bd: BaseDeDatos, current: str
+) -> list[app_commands.Choice[str]]:
+    if len(current) < 2:
+        obras = bd.obras.obtener_obras()
+    else:
+        resultado = bd.buscar_obra_por_nombre_o_alias(current)
+        if resultado is not None:
+            obras = [resultado]
+        else:
+            obras = bd.obras.buscar_obras_por_nombre_normalizado(current)
+
+    obras = [obra for obra in obras if obra["id_obra"] != ID_OBRA_INFO_SOLICITUDES]
+    return [
+        app_commands.Choice(name=obra["nombre_obra"], value=obra["nombre_obra"])
+        for obra in obras[:25]
     ]
 
 
@@ -216,7 +268,9 @@ async def servicio_reservas_crear(
 
     usuario = bot.bd.usuarios.obtener_usuario_por_id(id_usuario=autor.id)
     if usuario:
-        reservas = bot.bd.reservas.obtener_reservas_por_usuario(id_propietario=autor.id)
+        reservas = bot.bd.reservas.obtener_reservas_activas_por_usuario(
+            id_propietario=autor.id
+        )
         fichas = bot.bd.fichas.obtener_fichas_por_usuario(id_propietario=autor.id)
         if len(fichas) == usuario["max_fichas"]:
             return ResultadoServicioCrearReserva(
@@ -454,7 +508,7 @@ async def servicio_reservas_crear_confirmar(
     )
 
 
-async def _eliminar_mensaje_no_vinculado(mensaje: Message, id_reserva: int) -> None:
+async def _eliminar_mensaje_no_vinculado(mensaje: Message, id_reserva: int) -> bool:
     try:
         await mensaje.delete()
     except HTTPException:
@@ -462,9 +516,225 @@ async def _eliminar_mensaje_no_vinculado(mensaje: Message, id_reserva: int) -> N
             f"No se pudo eliminar el mensaje {mensaje.id} publicado sin vincular a la reserva {id_reserva}.",
             exc_info=True,
         )
+        return False
     else:
         bot_logger.info(
             f"Se eliminó el mensaje {mensaje.id} porque no pudo vincularse con la reserva {id_reserva}."
+        )
+        return True
+
+
+async def servicio_reservas_mover(
+    bot: OkoBot,
+    reserva_nombre: str,
+    obra_destino_nombre: str,
+) -> EjecucionReservaMover:
+    reserva_db = bot.bd.reservas.obtener_reserva_por_nombre_y_obra(
+        nombre=reserva_nombre,
+        id_obra=ID_OBRA_INFO_SOLICITUDES,
+    )
+    if reserva_db is None:
+        return EjecucionReservaMover(
+            estado=EstadoEjecucionReservaMover.RESERVATION_NOT_FOUND
+        )
+
+    reserva = await obtener_datos_reserva(bot=bot, id_reserva=reserva_db["id_reserva"])
+    if reserva is None:
+        raise RuntimeError(
+            f"No se pudieron recuperar los datos de la reserva "
+            f"{reserva_db['id_reserva']} para trasladarla."
+        )
+
+    origen = {
+        "reserva": reserva,
+        "nombre_obra_origen": reserva.nombre_obra,
+        "id_hilo_origen": reserva.id_hilo,
+        "id_mensaje_origen": reserva.id_mensaje,
+    }
+    obra_destino = bot.bd.buscar_obra_por_nombre_o_alias(obra_destino_nombre)
+    if (
+        obra_destino is None
+        or obra_destino["id_obra"] == ID_OBRA_INFO_SOLICITUDES
+        or obra_destino["id_obra"] == reserva.id_obra
+        or obra_destino["id_hilo"] == reserva.id_hilo
+    ):
+        return EjecucionReservaMover(
+            estado=EstadoEjecucionReservaMover.INVALID_DESTINATION,
+            nombre_obra_destino=obra_destino_nombre,
+            **origen,
+        )
+
+    id_hilo_destino = obra_destino["id_hilo"]
+    try:
+        canal_destino = await obtener_canal_mensajes(bot=bot, canal_id=id_hilo_destino)
+    except HTTPException:
+        bot_logger.error(
+            f"No se pudo consultar el canal destino {id_hilo_destino} para "
+            f"trasladar la reserva {reserva.id_reserva}.",
+            exc_info=True,
+        )
+        return EjecucionReservaMover(
+            estado=EstadoEjecucionReservaMover.DESTINATION_UNAVAILABLE,
+            nombre_obra_destino=obra_destino["nombre_obra"],
+            id_hilo_destino=id_hilo_destino,
+            **origen,
+        )
+
+    if canal_destino is None:
+        bot_logger.warning(
+            f"No se encontró el canal destino {id_hilo_destino} para "
+            f"trasladar la reserva {reserva.id_reserva}."
+        )
+        return EjecucionReservaMover(
+            estado=EstadoEjecucionReservaMover.DESTINATION_UNAVAILABLE,
+            nombre_obra_destino=obra_destino["nombre_obra"],
+            id_hilo_destino=id_hilo_destino,
+            **origen,
+        )
+
+    try:
+        mensaje_destino = await canal_destino.send(embed=embed_reserva(reserva=reserva))
+    except HTTPException:
+        bot_logger.error(
+            f"No se pudo publicar la reserva {reserva.id_reserva} en el canal "
+            f"destino {id_hilo_destino}.",
+            exc_info=True,
+        )
+        return EjecucionReservaMover(
+            estado=EstadoEjecucionReservaMover.POST_FAILED,
+            nombre_obra_destino=obra_destino["nombre_obra"],
+            id_hilo_destino=id_hilo_destino,
+            **origen,
+        )
+
+    try:
+        actualizada = bot.bd.reservas.mover_reserva_si_sigue_igual(
+            id_reserva=reserva.id_reserva,
+            id_obra_actual=reserva.id_obra,
+            id_hilo_actual=reserva.id_hilo,
+            id_mensaje_actual=reserva.id_mensaje,
+            estado_actual=reserva.estado,
+            fecha_expiracion_actual=reserva.fecha_expiracion.isoformat(),
+            id_obra_nueva=obra_destino["id_obra"],
+            id_hilo_nuevo=id_hilo_destino,
+            id_mensaje_nuevo=mensaje_destino.id,
+        )
+    except Error:
+        db_logger.error(
+            f"No se pudo guardar el traslado de la reserva {reserva.id_reserva}.",
+            exc_info=True,
+        )
+        limpieza_completa = await _eliminar_mensaje_no_vinculado(
+            mensaje=mensaje_destino, id_reserva=reserva.id_reserva
+        )
+        return EjecucionReservaMover(
+            estado=EstadoEjecucionReservaMover.DATABASE_FAILED,
+            nombre_obra_destino=obra_destino["nombre_obra"],
+            id_hilo_destino=id_hilo_destino,
+            id_mensaje_destino=mensaje_destino.id,
+            limpieza_destino_pendiente=not limpieza_completa,
+            **origen,
+        )
+
+    if not actualizada:
+        bot_logger.warning(
+            f"La reserva {reserva.id_reserva} cambió durante el traslado; "
+            "se eliminó la publicación nueva y se conservó su ubicación actual."
+        )
+        limpieza_completa = await _eliminar_mensaje_no_vinculado(
+            mensaje=mensaje_destino, id_reserva=reserva.id_reserva
+        )
+        return EjecucionReservaMover(
+            estado=EstadoEjecucionReservaMover.RESERVATION_CHANGED,
+            nombre_obra_destino=obra_destino["nombre_obra"],
+            id_hilo_destino=id_hilo_destino,
+            id_mensaje_destino=mensaje_destino.id,
+            limpieza_destino_pendiente=not limpieza_completa,
+            **origen,
+        )
+
+    reserva.id_obra = obra_destino["id_obra"]
+    reserva.nombre_obra = obra_destino["nombre_obra"]
+    reserva.id_hilo = id_hilo_destino
+    reserva.id_mensaje = mensaje_destino.id
+
+    origen_pendiente = False
+    if origen["id_mensaje_origen"] is not None:
+        try:
+            canal_origen = await obtener_canal_mensajes(
+                bot=bot, canal_id=origen["id_hilo_origen"]
+            )
+            if canal_origen is None:
+                bot_logger.info(
+                    f"El canal original {origen['id_hilo_origen']} ya no existe; "
+                    f"no hay un mensaje accesible que eliminar para la reserva "
+                    f"{reserva.id_reserva}."
+                )
+            else:
+                mensaje_origen = await obtener_mensaje(
+                    canal=canal_origen,
+                    mensaje_id=origen["id_mensaje_origen"],
+                )
+                if mensaje_origen is not None:
+                    await mensaje_origen.delete()
+        except NotFound:
+            pass
+        except HTTPException:
+            origen_pendiente = True
+            bot_logger.error(
+                f"No se pudo eliminar el mensaje original de la reserva "
+                f"{reserva.id_reserva}; permanece en el canal "
+                f"{origen['id_hilo_origen']}.",
+                exc_info=True,
+            )
+
+    estado = (
+        EstadoEjecucionReservaMover.MOVED_WITH_OLD_MESSAGE_PENDING
+        if origen_pendiente
+        else EstadoEjecucionReservaMover.MOVED
+    )
+    audit_logger.info(
+        f"Reserva {reserva.nombre_personaje} - ID {reserva.id_reserva} trasladada "
+        f"de {origen['nombre_obra_origen']} (canal {origen['id_hilo_origen']}) "
+        f"a {reserva.nombre_obra} (canal {reserva.id_hilo}). "
+        "Motivo: se creó la obra correcta después de registrar la reserva en "
+        "Info y solicitudes."
+    )
+    return EjecucionReservaMover(
+        estado=estado,
+        nombre_obra_destino=reserva.nombre_obra,
+        id_hilo_destino=reserva.id_hilo,
+        id_mensaje_destino=mensaje_destino.id,
+        **origen,
+    )
+
+
+async def servicio_log_reserva_movida(
+    bot: OkoBot, resultado: EjecucionReservaMover, autor: User | Member
+) -> None:
+    if resultado.estado not in {
+        EstadoEjecucionReservaMover.MOVED,
+        EstadoEjecucionReservaMover.MOVED_WITH_OLD_MESSAGE_PENDING,
+    }:
+        raise ValueError("El log requiere un traslado de reserva completado.")
+
+    try:
+        canal = await obtener_canal_mensajes(bot=bot, canal_id=ID_LOGS_RESERVAS)
+        if canal is None:
+            bot_logger.warning(
+                f"No se encontró el canal de logs de reservas con ID {ID_LOGS_RESERVAS}."
+            )
+            return
+
+        await canal.send(
+            content="Reserva trasladada a la obra correspondiente.",
+            embed=embed_reserva_mover_log(resultado=resultado, autor=autor),
+        )
+    except HTTPException:
+        bot_logger.error(
+            f"No se pudo enviar el log del traslado de la reserva "
+            f"{resultado.reserva.id_reserva if resultado.reserva else 'desconocida'}.",
+            exc_info=True,
         )
 
 
@@ -610,9 +880,7 @@ async def servicio_reservas_eliminar_veri(
     if reserva_db is None:
         return None
 
-    reserva = await obtener_datos_reserva(
-        bot=bot, id_reserva=reserva_db["id_reserva"]
-    )
+    reserva = await obtener_datos_reserva(bot=bot, id_reserva=reserva_db["id_reserva"])
     if reserva is None:
         raise RuntimeError(
             f"No se pudieron recuperar los datos de la reserva "
@@ -673,13 +941,9 @@ async def servicio_log_reserva_eliminada_veri(
     if resultado.estado is EstadoEjecucionReservaEliminar.CANCELLED_AND_SYNCED:
         contenido = "Reserva cancelada por Archivista."
     elif resultado.estado is EstadoEjecucionReservaEliminar.CANCELLED_PENDING_SYNC:
-        contenido = (
-            "Reserva cancelada por Archivista; sincronización pendiente."
-        )
+        contenido = "Reserva cancelada por Archivista; sincronización pendiente."
     else:
-        contenido = (
-            "Reserva cancelada por Archivista; sin mensaje asociado."
-        )
+        contenido = "Reserva cancelada por Archivista; sin mensaje asociado."
 
     try:
         canal = await obtener_canal_mensajes(bot=bot, canal_id=ID_LOGS_RESERVAS)

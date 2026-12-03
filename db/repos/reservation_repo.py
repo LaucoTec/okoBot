@@ -358,6 +358,46 @@ class RepoReservas(AsistenteDeConsultas):
 
         return cursor.rowcount > 0
 
+    def mover_reserva_si_sigue_igual(
+        self,
+        id_reserva: int,
+        id_obra_actual: int,
+        id_hilo_actual: int,
+        id_mensaje_actual: int | None,
+        estado_actual: EstadoReserva,
+        fecha_expiracion_actual: str,
+        id_obra_nueva: int,
+        id_hilo_nuevo: int,
+        id_mensaje_nuevo: int,
+    ) -> bool:
+        """Cambia la ubicación sólo si la reserva no cambió durante el traslado."""
+
+        cursor = self.ejecutar(
+            """
+            UPDATE reservas
+            SET id_obra = ?, id_hilo = ?, id_mensaje = ?, sincronizado = ?
+            WHERE id_reserva = ?
+                AND id_obra = ?
+                AND id_hilo = ?
+                AND id_mensaje IS ?
+                AND estado = ?
+                AND fecha_expiracion = ?;
+            """,
+            (
+                id_obra_nueva,
+                id_hilo_nuevo,
+                id_mensaje_nuevo,
+                SincronizacionReserva.SINCRONIZADO,
+                id_reserva,
+                id_obra_actual,
+                id_hilo_actual,
+                id_mensaje_actual,
+                estado_actual.value,
+                fecha_expiracion_actual,
+            ),
+        )
+        return cursor.rowcount > 0
+
     # TODO: Revisar si es redundante con la función anterior
     def actualizar_mensaje_reserva(
         self, id_reserva: int, nuevo_id_mensaje: int

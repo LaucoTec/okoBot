@@ -11,8 +11,10 @@ from models.reservation_models import (
     DatosReserva,
     EjecucionReservaCrear,
     EjecucionReservaEliminar,
+    EjecucionReservaMover,
     EjecucionReservaRenovar,
     EstadoEjecucionReservaEliminar,
+    EstadoEjecucionReservaMover,
     EstadoEjecucionReservaRenovar,
     EstadoReserva,
     EstadoReservaCrearConfirmar,
@@ -250,6 +252,115 @@ def embed_reserva_renovar(resultado: EjecucionReservaRenovar) -> Embed:
             f"La reserva **{reserva.nombre_personaje}** se renovó hasta "
             f"**{nueva_expiracion}**, pero no tenía un mensaje de Discord asociado."
         ),
+    )
+
+
+def embed_reserva_mover_resultado(resultado: EjecucionReservaMover) -> Embed:
+    if resultado.estado in {
+        EstadoEjecucionReservaMover.MOVED,
+        EstadoEjecucionReservaMover.MOVED_WITH_OLD_MESSAGE_PENDING,
+    }:
+        if resultado.reserva is None or resultado.nombre_obra_destino is None:
+            raise ValueError("El traslado completado requiere los datos de la reserva.")
+
+        if (
+            resultado.estado
+            is EstadoEjecucionReservaMover.MOVED_WITH_OLD_MESSAGE_PENDING
+        ):
+            return generico_advertencia(
+                titulo="Reserva trasladada con detalle",
+                mensaje=(
+                    f"**{resultado.reserva.nombre_personaje}** se trasladó a "
+                    f"**{resultado.nombre_obra_destino}**, pero no se pudo eliminar "
+                    "la publicación anterior. Notifica al staff para quitar el duplicado."
+                ),
+            )
+
+        return generico_exito(
+            mensaje=(
+                f"**{resultado.reserva.nombre_personaje}** se trasladó a "
+                f"**{resultado.nombre_obra_destino}** correctamente."
+            )
+        )
+
+    if resultado.estado is EstadoEjecucionReservaMover.RESERVATION_NOT_FOUND:
+        motivo = "No se encontró esa reserva en Info y solicitudes."
+    elif resultado.estado is EstadoEjecucionReservaMover.INVALID_DESTINATION:
+        motivo = "Elige una obra existente distinta de Info y solicitudes."
+    elif resultado.estado is EstadoEjecucionReservaMover.DESTINATION_UNAVAILABLE:
+        motivo = (
+            f"No se pudo acceder al canal de la obra "
+            f"**{resultado.nombre_obra_destino or 'indicada'}**."
+        )
+    elif resultado.estado is EstadoEjecucionReservaMover.POST_FAILED:
+        motivo = "No se pudo publicar la reserva en el canal de destino."
+    elif resultado.estado is EstadoEjecucionReservaMover.DATABASE_FAILED:
+        motivo = "No se pudo guardar el traslado; la reserva original no se modificó."
+    else:
+        motivo = (
+            "La reserva cambió durante el traslado y no se modificó su ubicación. "
+            "Vuelve a intentarlo."
+        )
+
+    if resultado.limpieza_destino_pendiente:
+        motivo += (
+            f" La publicación nueva (mensaje {resultado.id_mensaje_destino}) no pudo "
+            f"eliminarse del canal {resultado.id_hilo_destino}; requiere limpieza manual."
+        )
+    return generico_error(comando="/reservas mover", motivo=motivo)
+
+
+def embed_reserva_mover_log(
+    resultado: EjecucionReservaMover, autor: User | Member
+) -> Embed:
+    if (
+        resultado.estado
+        not in {
+            EstadoEjecucionReservaMover.MOVED,
+            EstadoEjecucionReservaMover.MOVED_WITH_OLD_MESSAGE_PENDING,
+        }
+        or resultado.reserva is None
+        or resultado.nombre_obra_origen is None
+        or resultado.id_hilo_origen is None
+        or resultado.nombre_obra_destino is None
+        or resultado.id_hilo_destino is None
+        or resultado.id_mensaje_destino is None
+    ):
+        raise ValueError("El log requiere un traslado de reserva completado.")
+
+    mensaje_origen = (
+        str(resultado.id_mensaje_origen)
+        if resultado.id_mensaje_origen is not None
+        else "No asociado"
+    )
+    if resultado.id_mensaje_origen is None:
+        estado_origen = "No había mensaje asociado"
+    elif resultado.estado is EstadoEjecucionReservaMover.MOVED:
+        estado_origen = "Eliminada o ya no existía"
+    else:
+        estado_origen = "Pendiente de eliminar; requiere limpieza manual"
+    descripcion = (
+        f"- **Personaje:** {resultado.reserva.nombre_personaje}\n"
+        f"- **Propietario:** <@{resultado.reserva.id_propietario}> "
+        f"(ID {resultado.reserva.id_propietario})\n"
+        f"- **Archivista:** <@{autor.id}> (ID {autor.id})\n"
+        f"- **Obra original:** {resultado.nombre_obra_origen}\n"
+        f"- **Canal original:** <#{resultado.id_hilo_origen}>\n"
+        f"- **Mensaje original:** {mensaje_origen}\n"
+        f"- **Estado del mensaje original:** {estado_origen}\n"
+        f"- **Obra nueva:** {resultado.nombre_obra_destino}\n"
+        f"- **Canal nuevo:** <#{resultado.id_hilo_destino}>\n"
+        f"- **Mensaje nuevo:** {resultado.id_mensaje_destino}\n"
+        "- **Motivo:** La obra correcta se creó después de registrar la reserva "
+        "en Info y solicitudes."
+    )
+    return generico_log(
+        accion=AccionesLogs.EDIT,
+        titulo="Reserva trasladada a su obra",
+        descripcion=descripcion,
+        autor=autor,
+        id_operacion=resultado.reserva.id_reserva,
+        miniatura=resultado.reserva.enlace_imagen,
     )
 
 

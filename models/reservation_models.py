@@ -49,6 +49,17 @@ class EstadoEjecucionReservaRenovar(Enum):
     NOT_RENEWABLE = "NOT_RENEWABLE"
 
 
+class EstadoEjecucionReservaMover(Enum):
+    MOVED = "MOVED"
+    MOVED_WITH_OLD_MESSAGE_PENDING = "MOVED_WITH_OLD_MESSAGE_PENDING"
+    RESERVATION_NOT_FOUND = "RESERVATION_NOT_FOUND"
+    INVALID_DESTINATION = "INVALID_DESTINATION"
+    DESTINATION_UNAVAILABLE = "DESTINATION_UNAVAILABLE"
+    POST_FAILED = "POST_FAILED"
+    DATABASE_FAILED = "DATABASE_FAILED"
+    RESERVATION_CHANGED = "RESERVATION_CHANGED"
+
+
 @dataclass
 class DatosReserva:
     id_reserva: int
@@ -69,6 +80,46 @@ class DatosReserva:
 
     autor_nombre: str
     autor_icono_url: str | None
+
+
+@dataclass
+class EjecucionReservaMover:
+    estado: EstadoEjecucionReservaMover
+    reserva: DatosReserva | None = None
+    nombre_obra_origen: str | None = None
+    id_hilo_origen: int | None = None
+    id_mensaje_origen: int | None = None
+    nombre_obra_destino: str | None = None
+    id_hilo_destino: int | None = None
+    id_mensaje_destino: int | None = None
+    limpieza_destino_pendiente: bool = False
+
+    def __post_init__(self):
+        estados_movidos = {
+            EstadoEjecucionReservaMover.MOVED,
+            EstadoEjecucionReservaMover.MOVED_WITH_OLD_MESSAGE_PENDING,
+        }
+        if self.estado in estados_movidos:
+            if (
+                self.reserva is None
+                or self.nombre_obra_origen is None
+                or self.id_hilo_origen is None
+                or self.nombre_obra_destino is None
+                or self.id_hilo_destino is None
+                or self.id_mensaje_destino is None
+            ):
+                raise ValueError(
+                    "Un traslado completado requiere los datos de origen y destino."
+                )
+            if self.reserva.id_mensaje != self.id_mensaje_destino:
+                raise ValueError(
+                    "La reserva trasladada debe apuntar al mensaje de destino."
+                )
+
+        if self.limpieza_destino_pendiente and self.id_mensaje_destino is None:
+            raise ValueError(
+                "La limpieza pendiente requiere el ID del mensaje publicado."
+            )
 
 
 @dataclass

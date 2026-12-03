@@ -11,19 +11,27 @@ from embeds.reservation_embeds import (
     embed_reserva_crear,
     embed_reserva_eliminar,
     embed_reserva_eliminar_resultado,
+    embed_reserva_mover_resultado,
     embed_reserva_renovar,
 )
 from logs.loggers import bot_logger, db_logger
-from models.reservation_models import EstadoEjecucionReservaEliminar
+from models.reservation_models import (
+    EstadoEjecucionReservaEliminar,
+    EstadoEjecucionReservaMover,
+)
 from services.reservation_services import (
     servicio_rerserva_autocompletar_obra,
+    servicio_obra_destino_autocompletar,
     servicio_reserva_autocompletar_reserva,
     servicio_reserva_autocompletar_veri,
+    servicio_reserva_autocompletar_mover,
     servicio_reservas_crear,
     servicio_reservas_eliminar,
     servicio_reservas_eliminar_veri,
+    servicio_reservas_mover,
     servicio_reservas_listar,
     servicio_log_reserva_eliminada_veri,
+    servicio_log_reserva_movida,
     servicio_log_reserva_renovada,
     servicio_reservas_renovar,
 )
@@ -51,10 +59,29 @@ async def autocompletar_reserva(
     )
 
 
+@app_commands.checks.has_role(ID_VERIFICADOR)
 async def autocompletar_reserva_veri(
     interaction: discord.Interaction[OkoBot], current: str
 ) -> list[app_commands.Choice[str]]:
     return servicio_reserva_autocompletar_veri(
+        bd=interaction.client.bd, current=current
+    )
+
+
+@app_commands.checks.has_role(ID_VERIFICADOR)
+async def autocompletar_reserva_mover(
+    interaction: discord.Interaction[OkoBot], current: str
+) -> list[app_commands.Choice[str]]:
+    return servicio_reserva_autocompletar_mover(
+        bd=interaction.client.bd, current=current
+    )
+
+
+@app_commands.checks.has_role(ID_VERIFICADOR)
+async def autocompletar_obra_destino(
+    interaction: discord.Interaction[OkoBot], current: str
+) -> list[app_commands.Choice[str]]:
+    return servicio_obra_destino_autocompletar(
         bd=interaction.client.bd, current=current
     )
 
@@ -180,6 +207,45 @@ class ReservaCog(commands.Cog):
             )
         await interaction.edit_original_response(
             embed=embed_reserva_eliminar_resultado(resultado)
+        )
+
+    @reservationGroup.command(
+        name="mover",
+        description="Mueve una reserva de Info y solicitudes a su obra",
+    )
+    @app_commands.describe(
+        reserva="Reserva ubicada en Info y solicitudes",
+        obra_destino="Obra a la que se trasladará la reserva",
+    )
+    @app_commands.autocomplete(
+        reserva=autocompletar_reserva_mover,
+        obra_destino=autocompletar_obra_destino,
+    )
+    @app_commands.checks.cooldown(1, 60.0, key=lambda interaction: interaction.user.id)
+    @app_commands.checks.has_role(ID_VERIFICADOR)
+    async def mover_reserva(
+        self,
+        interaction: discord.Interaction[OkoBot],
+        reserva: str,
+        obra_destino: str,
+    ):
+        await interaction.response.defer(ephemeral=True)
+        resultado = await servicio_reservas_mover(
+            bot=interaction.client,
+            reserva_nombre=reserva,
+            obra_destino_nombre=obra_destino,
+        )
+        if resultado.estado in {
+            EstadoEjecucionReservaMover.MOVED,
+            EstadoEjecucionReservaMover.MOVED_WITH_OLD_MESSAGE_PENDING,
+        }:
+            await servicio_log_reserva_movida(
+                bot=interaction.client,
+                resultado=resultado,
+                autor=interaction.user,
+            )
+        await interaction.edit_original_response(
+            embed=embed_reserva_mover_resultado(resultado)
         )
 
     @reservationGroup.command(
