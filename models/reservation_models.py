@@ -42,6 +42,13 @@ class EstadoEjecucionReservaEliminar(Enum):
     NOT_CANCELLABLE = "NOT_CANCELLABLE"
 
 
+class EstadoEjecucionReservaRenovar(Enum):
+    RENEWED_AND_SYNCED = "RENEWED_AND_SYNCED"
+    RENEWED_PENDING_SYNC = "RENEWED_PENDING_SYNC"
+    RENEWED_WITHOUT_MESSAGE = "RENEWED_WITHOUT_MESSAGE"
+    NOT_RENEWABLE = "NOT_RENEWABLE"
+
+
 @dataclass
 class DatosReserva:
     id_reserva: int
@@ -187,6 +194,57 @@ class EjecucionReservaEliminar:
         ):
             raise ValueError(
                 "Una sincronización pendiente debe tener un ID de mensaje."
+            )
+
+
+@dataclass
+class EjecucionReservaRenovar:
+    estado: EstadoEjecucionReservaRenovar
+    reserva: DatosReserva | None
+
+    def __post_init__(self):
+        estados_renovados = {
+            EstadoEjecucionReservaRenovar.RENEWED_AND_SYNCED,
+            EstadoEjecucionReservaRenovar.RENEWED_PENDING_SYNC,
+            EstadoEjecucionReservaRenovar.RENEWED_WITHOUT_MESSAGE,
+        }
+
+        if self.estado in estados_renovados and self.reserva is None:
+            raise ValueError("Una reserva renovada debe incluir sus datos.")
+
+        if self.estado is EstadoEjecucionReservaRenovar.NOT_RENEWABLE:
+            if self.reserva is not None:
+                raise ValueError("Una reserva no renovable no debe incluir datos.")
+            return
+
+        if self.reserva is None:
+            return
+
+        if self.reserva.estado is not EstadoReserva.ACTIVA:
+            raise ValueError("Una reserva renovada debe quedar activa.")
+
+        if (
+            self.estado is EstadoEjecucionReservaRenovar.RENEWED_AND_SYNCED
+            and self.reserva.id_mensaje is None
+        ):
+            raise ValueError(
+                "Una reserva sincronizada debe tener un ID de mensaje."
+            )
+
+        if (
+            self.estado is EstadoEjecucionReservaRenovar.RENEWED_PENDING_SYNC
+            and self.reserva.id_mensaje is None
+        ):
+            raise ValueError(
+                "Una sincronización pendiente debe tener un ID de mensaje."
+            )
+
+        if (
+            self.estado is EstadoEjecucionReservaRenovar.RENEWED_WITHOUT_MESSAGE
+            and self.reserva.id_mensaje is not None
+        ):
+            raise ValueError(
+                "Una renovación sin mensaje no puede tener un ID de mensaje."
             )
 
 

@@ -209,16 +209,41 @@ class RepoReservas(AsistenteDeConsultas):
         """
         )
 
-    def actualizar_expiracion_reserva(self, id_reserva: int, fecha_fin: str) -> bool:
-        """Renueva la fecha de expiración de una reserva y la marca como activa."""
+    def renovar_reserva(
+        self, id_reserva: int, id_propietario: int, fecha_expiracion: str
+    ) -> sql.Row | None:
+        """Renueva una reserva elegible del propietario y la deja pendiente de sincronización."""
 
         cursor = self.ejecutar(
             """
-            UPDATE reservas SET fecha_reserva = CURRENT_TIMESTAMP, fecha_expiracion = ?, fecha_estado = CURRENT_TIMESTAMP, estado = 'activa' WHERE id_reserva = ?;
+            UPDATE reservas
+            SET fecha_reserva = CURRENT_TIMESTAMP,
+                fecha_expiracion = ?,
+                fecha_estado = CURRENT_TIMESTAMP,
+                estado = ?,
+                sincronizado = CASE
+                    WHEN id_mensaje IS NULL THEN ?
+                    ELSE ?
+                END
+            WHERE id_reserva = ?
+                AND id_propietario = ?
+                AND estado IN (?, ?);
         """,
-            (fecha_fin, id_reserva),
+            (
+                fecha_expiracion,
+                EstadoReserva.ACTIVA.value,
+                SincronizacionReserva.SIN_ID_MENSAJE,
+                SincronizacionReserva.DESINCRONIZADO,
+                id_reserva,
+                id_propietario,
+                EstadoReserva.ACTIVA.value,
+                EstadoReserva.POR_EXPIRAR.value,
+            ),
         )
-        return cursor.rowcount > 0
+        if cursor.rowcount == 0:
+            return None
+
+        return self.obtener_reserva_por_id(id_reserva=id_reserva)
 
     def actualizar_estado_reserva(
         self, id_reserva: int, nuevo_estado: EstadoReserva | str
@@ -349,6 +374,34 @@ class RepoReservas(AsistenteDeConsultas):
             (nuevo_estado, id_reserva),
         )
 
+        return cursor.rowcount > 0
+
+    def marcar_reserva_sincronizada_si_sigue_igual(
+        self,
+        id_reserva: int,
+        id_mensaje: int,
+        estado: EstadoReserva,
+        fecha_expiracion: str,
+    ) -> bool:
+        """Marca una reserva sincronizada sólo si no cambió mientras se editaba su mensaje."""
+
+        cursor = self.ejecutar(
+            """
+            UPDATE reservas
+            SET sincronizado = ?
+            WHERE id_reserva = ?
+                AND id_mensaje = ?
+                AND estado = ?
+                AND fecha_expiracion = ?;
+        """,
+            (
+                SincronizacionReserva.SINCRONIZADO,
+                id_reserva,
+                id_mensaje,
+                estado.value,
+                fecha_expiracion,
+            ),
+        )
         return cursor.rowcount > 0
 
     def actualizar_mensaje_y_sincronizacion_reserva(

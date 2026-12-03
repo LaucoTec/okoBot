@@ -11,7 +11,9 @@ from models.reservation_models import (
     DatosReserva,
     EjecucionReservaCrear,
     EjecucionReservaEliminar,
+    EjecucionReservaRenovar,
     EstadoEjecucionReservaEliminar,
+    EstadoEjecucionReservaRenovar,
     EstadoReserva,
     EstadoReservaCrearConfirmar,
     EstadoServicioReservaCrear,
@@ -202,6 +204,87 @@ def embed_reserva_eliminar_resultado(resultado: EjecucionReservaEliminar) -> Emb
         )
 
     return embed
+
+
+def embed_reserva_renovar(resultado: EjecucionReservaRenovar) -> Embed:
+    if resultado.estado is EstadoEjecucionReservaRenovar.NOT_RENEWABLE:
+        return generico_error(
+            comando="/reservas renovar",
+            motivo="No se encontró una reserva renovable de tu propiedad.",
+        )
+
+    reserva = resultado.reserva
+    if reserva is None:
+        raise ValueError("El resultado de renovación requiere los datos de la reserva.")
+
+    nueva_expiracion = fecha_a_str(reserva.fecha_expiracion)
+    if resultado.estado is EstadoEjecucionReservaRenovar.RENEWED_AND_SYNCED:
+        return generico_exito(
+            mensaje=(
+                f"La reserva **{reserva.nombre_personaje}** se renovó correctamente. "
+                f"Nueva fecha de expiración: **{nueva_expiracion}**."
+            )
+        )
+
+    if resultado.estado is EstadoEjecucionReservaRenovar.RENEWED_PENDING_SYNC:
+        return generico_advertencia(
+            titulo="Reserva renovada con sincronización pendiente",
+            mensaje=(
+                f"La reserva **{reserva.nombre_personaje}** se renovó hasta "
+                f"**{nueva_expiracion}**, pero no se pudo actualizar su mensaje. "
+                "La tarea automática volverá a intentarlo."
+            ),
+        )
+
+    return generico_advertencia(
+        titulo="Reserva renovada sin mensaje asociado",
+        mensaje=(
+            f"La reserva **{reserva.nombre_personaje}** se renovó hasta "
+            f"**{nueva_expiracion}**, pero no tenía un mensaje de Discord asociado."
+        ),
+    )
+
+
+def embed_reserva_renovar_log(
+    resultado: EjecucionReservaRenovar, autor: User | Member
+) -> Embed:
+    if (
+        resultado.estado is EstadoEjecucionReservaRenovar.NOT_RENEWABLE
+        or resultado.reserva is None
+    ):
+        raise ValueError("El log requiere una reserva renovada.")
+
+    reserva = resultado.reserva
+    if resultado.estado is EstadoEjecucionReservaRenovar.RENEWED_AND_SYNCED:
+        estado_sincronizacion = "Sincronizada"
+    elif resultado.estado is EstadoEjecucionReservaRenovar.RENEWED_PENDING_SYNC:
+        estado_sincronizacion = "Pendiente de sincronización"
+    else:
+        estado_sincronizacion = "Sin mensaje asociado"
+
+    mensaje = (
+        str(reserva.id_mensaje)
+        if reserva.id_mensaje is not None
+        else "No asociado"
+    )
+    descripcion = (
+        f"- **Personaje:** {reserva.nombre_personaje}\n"
+        f"- **Obra:** {reserva.nombre_obra}\n"
+        f"- **Propietario:** <@{reserva.id_propietario}> (ID {reserva.id_propietario})\n"
+        f"- **Canal:** <#{reserva.id_hilo}>\n"
+        f"- **Mensaje:** {mensaje}\n"
+        f"- **Renovada el:** {fecha_a_str(reserva.fecha_reserva)}\n"
+        f"- **Nueva expiración:** {fecha_a_str(reserva.fecha_expiracion)}\n"
+        f"- **Sincronización:** {estado_sincronizacion}"
+    )
+    return generico_log(
+        accion=AccionesLogs.EDIT,
+        titulo="Reserva renovada",
+        descripcion=descripcion,
+        autor=autor,
+        id_operacion=reserva.id_reserva,
+        miniatura=reserva.enlace_imagen,
+    )
 
 
 def embed_reserva_eliminar_log(

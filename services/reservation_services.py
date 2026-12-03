@@ -13,14 +13,20 @@ from rapidfuzz import fuzz, process
 
 from config import ID_LOGS_RESERVAS, ID_REPOSITORIO, OkoBot
 from db.database import BaseDeDatos
-from embeds.reservation_embeds import embed_reserva, embed_reserva_eliminar_log
+from embeds.reservation_embeds import (
+    embed_reserva,
+    embed_reserva_eliminar_log,
+    embed_reserva_renovar_log,
+)
 from logs.loggers import audit_logger, bot_logger
 from models.db_models import SincronizacionReserva
 from models.reservation_models import (
     DatosReserva,
     EjecucionReservaCrear,
     EjecucionReservaEliminar,
+    EjecucionReservaRenovar,
     EstadoEjecucionReservaEliminar,
+    EstadoEjecucionReservaRenovar,
     EstadoReserva,
     EstadoReservaCrearConfirmar,
     EstadoServicioReservaCrear,
@@ -583,6 +589,35 @@ async def servicio_log_reserva_eliminada(
         )
 
 
+async def servicio_log_reserva_renovada(
+    bot: OkoBot, resultado: EjecucionReservaRenovar, autor: User | Member
+) -> None:
+    if (
+        resultado.estado is EstadoEjecucionReservaRenovar.NOT_RENEWABLE
+        or resultado.reserva is None
+    ):
+        raise ValueError("El log requiere una reserva renovada.")
+
+    try:
+        canal = await obtener_canal_mensajes(bot=bot, canal_id=ID_LOGS_RESERVAS)
+        if canal is None:
+            bot_logger.warning(
+                f"No se encontró el canal de logs de reservas con ID {ID_LOGS_RESERVAS}."
+            )
+            return
+
+        await canal.send(
+            content="Reserva renovada.",
+            embed=embed_reserva_renovar_log(resultado=resultado, autor=autor),
+        )
+    except HTTPException:
+        bot_logger.error(
+            f"No se pudo enviar el log de renovación de la reserva "
+            f"{resultado.reserva.id_reserva}.",
+            exc_info=True,
+        )
+
+
 async def servicio_reservas_listar(
     bot: OkoBot, usuario: User | Member
 ) -> list[DatosReserva]:
@@ -597,3 +632,157 @@ async def servicio_reservas_listar(
         if datos_reserva:
             lista_reservas.append(datos_reserva)
     return lista_reservas
+
+
+async def servicio_reservas_renovar(
+    bot: OkoBot, autor: User | Member, reserva_nombre: str
+) -> EjecucionReservaRenovar:
+    reservas = bot.bd.reservas.obtener_reservas_cancelables_por_usuario(
+        id_propietario=autor.id
+    )
+    reserva_anterior = next(
+        (
+            reserva
+            for reserva in reservas
+            if reserva["nombre_personaje"] == reserva_nombre
+        ),
+        None,
+    )
+    if reserva_anterior is None:
+        return EjecucionReservaRenovar(
+            estado=EstadoEjecucionReservaRenovar.NOT_RENEWABLE,
+            reserva=None,
+        )
+
+    usuario = bot.bd.usuarios.obtener_usuario_por_id(id_usuario=autor.id)
+    if usuario is None:
+        raise RuntimeError(
+            f"No se encontró el perfil del usuario {autor.id} para renovar una reserva."
+        )
+
+    nueva_fecha_expiracion = fecha_fin(dias=usuario["duracion_reserva"])
+    reserva_actualizada = bot.bd.reservas.renovar_reserva(
+        id_reserva=reserva_anterior["id_reserva"],
+        id_propietario=autor.id,
+        fecha_expiracion=nueva_fecha_expiracion.isoformat(),
+    )
+    if reserva_actualizada is None:
+        return EjecucionReservaRenovar(
+            estado=EstadoEjecucionReservaRenovar.NOT_RENEWABLE,
+            reserva=None,
+        )
+
+    reserva = await obtener_datos_reserva(
+        bot=bot, id_reserva=reserva_actualizada["id_reserva"]
+    )
+    if reserva is None:
+        raise RuntimeError(
+            f"No se pudieron recuperar los datos de la reserva renovada "
+            f"{reserva_actualizada['id_reserva']}."
+        )
+
+    if (
+        reserva.estado is not EstadoReserva.ACTIVA
+        or reserva.fecha_expiracion != nueva_fecha_expiracion
+    ):
+        return EjecucionReservaRenovar(
+            estado=EstadoEjecucionReservaRenovar.NOT_RENEWABLE,
+            reserva=None,
+        )
+
+    audit_logger.info(
+        f"Reserva {reserva.nombre_personaje} - ID {reserva.id_reserva} "
+        f"renovada por {autor.display_name} (ID {autor.id}). "
+        f"Nueva fecha de expiración: {reserva.fecha_expiracion.isoformat()}."
+    )
+
+    if reserva.id_mensaje is None:
+        return EjecucionReservaRenovar(
+            estado=EstadoEjecucionReservaRenovar.RENEWED_WITHOUT_MESSAGE,
+            reserva=reserva,
+        )
+
+    try:
+        canal = await obtener_canal_mensajes(bot=bot, canal_id=reserva.id_hilo)
+        if canal is None:
+            bot_logger.warning(
+                f"No se encontró el canal {reserva.id_hilo} para actualizar "
+                f"la reserva renovada {reserva.id_reserva}."
+            )
+            return EjecucionReservaRenovar(
+                estado=EstadoEjecucionReservaRenovar.RENEWED_PENDING_SYNC,
+                reserva=reserva,
+            )
+
+        mensaje = await obtener_mensaje(canal=canal, mensaje_id=reserva.id_mensaje)
+        if mensaje is None:
+            bot_logger.warning(
+                f"No se encontró el mensaje {reserva.id_mensaje} de la reserva "
+                f"renovada {reserva.id_reserva}."
+            )
+            return EjecucionReservaRenovar(
+                estado=EstadoEjecucionReservaRenovar.RENEWED_PENDING_SYNC,
+                reserva=reserva,
+            )
+
+        await mensaje.edit(embed=embed_reserva(reserva=reserva))
+    except HTTPException:
+        bot_logger.error(
+            f"No se pudo actualizar el mensaje de la reserva renovada "
+            f"{reserva.id_reserva}; la sincronización queda pendiente.",
+            exc_info=True,
+        )
+        return EjecucionReservaRenovar(
+            estado=EstadoEjecucionReservaRenovar.RENEWED_PENDING_SYNC,
+            reserva=reserva,
+        )
+
+    try:
+        sincronizada = bot.bd.reservas.marcar_reserva_sincronizada_si_sigue_igual(
+            id_reserva=reserva.id_reserva,
+            id_mensaje=reserva.id_mensaje,
+            estado=EstadoReserva.ACTIVA,
+            fecha_expiracion=reserva.fecha_expiracion.isoformat(),
+        )
+    except Error:
+        bot_logger.error(
+            f"El mensaje de la reserva {reserva.id_reserva} se actualizó, "
+            "pero no se pudo guardar su sincronización.",
+            exc_info=True,
+        )
+        return EjecucionReservaRenovar(
+            estado=EstadoEjecucionReservaRenovar.RENEWED_PENDING_SYNC,
+            reserva=reserva,
+        )
+
+    if not sincronizada:
+        bot_logger.error(
+            f"La reserva {reserva.id_reserva} cambió mientras se actualizaba su "
+            "mensaje; la sincronización queda pendiente."
+        )
+        try:
+            pendiente = bot.bd.reservas.actualizar_sincronizacion_reserva(
+                id_reserva=reserva.id_reserva,
+                nuevo_estado=SincronizacionReserva.DESINCRONIZADO,
+            )
+        except Error:
+            bot_logger.error(
+                f"No se pudo dejar pendiente la sincronización de la reserva "
+                f"{reserva.id_reserva}.",
+                exc_info=True,
+            )
+        else:
+            if not pendiente:
+                bot_logger.error(
+                    f"No se encontró la reserva {reserva.id_reserva} para dejar "
+                    "pendiente su sincronización."
+                )
+        return EjecucionReservaRenovar(
+            estado=EstadoEjecucionReservaRenovar.RENEWED_PENDING_SYNC,
+            reserva=reserva,
+        )
+
+    return EjecucionReservaRenovar(
+        estado=EstadoEjecucionReservaRenovar.RENEWED_AND_SYNCED,
+        reserva=reserva,
+    )

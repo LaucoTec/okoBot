@@ -198,9 +198,11 @@ async def actualizar_mensajes_estado_reserva(
             continue
         else:
             try:
-                guardada = bot.bd.reservas.actualizar_sincronizacion_reserva(
+                guardada = bot.bd.reservas.marcar_reserva_sincronizada_si_sigue_igual(
                     id_reserva=cambio.id_reserva,
-                    nuevo_estado=SincronizacionReserva.SINCRONIZADO,
+                    id_mensaje=datos_reserva.id_mensaje,
+                    estado=datos_reserva.estado,
+                    fecha_expiracion=datos_reserva.fecha_expiracion.isoformat(),
                 )
             except Error:
                 db_logger.error(
@@ -211,8 +213,26 @@ async def actualizar_mensajes_estado_reserva(
 
             if not guardada:
                 bot_logger.error(
-                    f"No se encontró la reserva {cambio.id_reserva} para marcarla sincronizada."
+                    f"La reserva {cambio.id_reserva} cambió mientras se "
+                    "actualizaba su mensaje; se conservará pendiente de sincronización."
                 )
+                try:
+                    pendiente = bot.bd.reservas.actualizar_sincronizacion_reserva(
+                        id_reserva=cambio.id_reserva,
+                        nuevo_estado=SincronizacionReserva.DESINCRONIZADO,
+                    )
+                except Error:
+                    db_logger.error(
+                        f"No se pudo dejar pendiente la sincronización de la "
+                        f"reserva {cambio.id_reserva}.",
+                        exc_info=True,
+                    )
+                else:
+                    if not pendiente:
+                        bot_logger.error(
+                            f"No se encontró la reserva {cambio.id_reserva} para "
+                            "dejar pendiente su sincronización."
+                        )
                 continue
 
             if cambio.id_reserva in ids_por_sincronizar:

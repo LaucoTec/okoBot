@@ -7,7 +7,11 @@ from discord.ext import commands
 
 from config import OkoBot
 from embeds.embed_base import generico_error_comando
-from embeds.reservation_embeds import embed_reserva_crear, embed_reserva_eliminar
+from embeds.reservation_embeds import (
+    embed_reserva_crear,
+    embed_reserva_eliminar,
+    embed_reserva_renovar,
+)
 from logs.loggers import bot_logger, db_logger
 from services.reservation_services import (
     servicio_rerserva_autocompletar_obra,
@@ -15,6 +19,8 @@ from services.reservation_services import (
     servicio_reservas_crear,
     servicio_reservas_eliminar,
     servicio_reservas_listar,
+    servicio_log_reserva_renovada,
+    servicio_reservas_renovar,
 )
 from views.reserva_views import (
     ReservaCrearVista,
@@ -145,16 +151,57 @@ class ReservaCog(commands.Cog):
             ephemeral=True,
         )
 
+    @reservationGroup.command(
+        name="renovar", description="Renueva una reserva propia"
+    )
+    @app_commands.describe(reserva="Reserva propia que deseas renovar")
+    @app_commands.autocomplete(reserva=autocompletar_reserva)
+    @app_commands.checks.cooldown(
+        1, 3 * 24 * 60 * 60, key=lambda interaction: interaction.user.id
+    )
+    async def renovar_reserva(
+        self, interaction: discord.Interaction[OkoBot], reserva: str
+    ):
+        await interaction.response.defer(ephemeral=True)
+        resultado = await servicio_reservas_renovar(
+            bot=interaction.client,
+            autor=interaction.user,
+            reserva_nombre=reserva,
+        )
+        if resultado.reserva is not None:
+            await servicio_log_reserva_renovada(
+                bot=interaction.client,
+                resultado=resultado,
+                autor=interaction.user,
+            )
+        await interaction.edit_original_response(
+            embed=embed_reserva_renovar(resultado)
+        )
+
     async def cog_app_command_error(
         self, interaction: discord.Interaction, error: app_commands.AppCommandError
     ):
 
         if isinstance(error, CommandOnCooldown):
-            tiempo = int(error.retry_after)
-            minutos = tiempo // 60
-            segundos = tiempo % 60
+            tiempo = max(0, int(error.retry_after))
+            unidades = (
+                (86400, "día", "días"),
+                (3600, "hora", "horas"),
+                (60, "minuto", "minutos"),
+                (1, "segundo", "segundos"),
+            )
+            partes = []
+            for segundos_por_unidad, singular, plural in unidades:
+                cantidad, tiempo = divmod(tiempo, segundos_por_unidad)
+                if cantidad:
+                    partes.append(
+                        f"{cantidad} {singular if cantidad == 1 else plural}"
+                    )
+                if len(partes) == 2:
+                    break
+            espera = ", ".join(partes) or "menos de un segundo"
             embed = generico_error_comando(
-                descripcion=f"Espere ⏱️ {minutos} minutos con {segundos} segundos antes de usar este comando nuevamente."
+                descripcion=f"Espere ⏱️ {espera} antes de usar este comando nuevamente."
             )
         elif isinstance(error, MissingRole):
             embed = generico_error_comando(
