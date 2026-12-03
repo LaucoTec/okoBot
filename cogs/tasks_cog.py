@@ -1,427 +1,170 @@
-from datetime import datetime, time
-from zoneinfo import ZoneInfo
+from sqlite3 import Error
 
-import discord
 from discord.ext import commands, tasks
 
-from config import ID_ADVERTENCIAS, ID_LOGS_RESERVAS, ID_RESERVAS
-from logs.loggers.db_logger import logger
+from config import OkoBot
+from logs.loggers import bot_logger, db_logger
+from services.daily_tasks_services import (
+    servicio_actualizar_estados_reservas,
+    servicio_integridad_ids,
+    servicio_log_actualizar_estados_reservas,
+    servicio_log_integridad_ids,
+    servicio_log_purgar_registros_antiguos,
+    servicio_log_sincronizar_obras,
+    servicio_purgar_registros_antiguos,
+    servicio_sincronizar_obras,
+)
+from services.montly_tasks_services import (
+    servicio_desactivar_usuarios_inactivos,
+    servicio_enviar_aviso_pre_mensual,
+    servicio_log_desactivar_usuarios_inactivos,
+    servicio_log_purgar_usuarios_ausentes,
+    servicio_purgar_usuarios_ausentes,
+)
+from utils.time_utils import generar_hora_cdmx, obtener_fecha_cdmx
 
 # Medianoche hora CDMX
-diarias = time(hour=0, minute=1, second=0, tzinfo=ZoneInfo("America/Mexico_City"))
-medianoche = time(hour=0, minute=0, second=0, tzinfo=ZoneInfo("America/Mexico_City"))
+diarias = generar_hora_cdmx(0, 1, 0)
+mensuales = generar_hora_cdmx(0, 0, 0)
 
 
-class TareasProgramadas(commands.Cog):
+class TareasCog(commands.Cog):
     """
-    Cog para gestionar tareas programadas diarias y mensuales. Se encarga de:
-    - Diarias: Actualizar obras del foro, actualizar estados de reservas por expiración,
-    eliminar registros con IDs inválidos, borrar hilos de fichas eliminadas
-    hace más de 7 días, eliminar reservas vencidas antiguas.
-    - Mensuales: Eliminar usuarios que abandonaron el servidor, marcar fichas
-    y reservas de usuarios inactivos como eliminadas/vencidas.
+    Coordina la ejecución periódica de tareas automáticas
+    del bot mediante servicios especializados. Divididas
+    en tareas diarias y mensuales, se encargan de realizar
+    acciones como enviar mensajes programados, limpiar datos
+    antiguos, o cualquier otra función que requiera ejecución
+    periódica sin intervención manual.
     """
 
-    def __init__(self, bot):
+    def __init__(self, bot: OkoBot):
         self.bot = bot
-        self.Diarias.start()
-        self.Mensuales.start()
+        self.tareas_diarias.start()
+        self.tareas_mensuales.start()
+        self.aviso_pre_mensual.start()
 
     async def cog_unload(self):
-        self.Diarias.cancel()
-        self.Mensuales.cancel()
+        self.tareas_diarias.cancel()
+        self.tareas_mensuales.cancel()
+        self.aviso_pre_mensual.cancel()
 
-    async def actualizarObras(self):
-        print("Actualizando obras...")
-        # Obtener hilos del canal de reservas y sus IDs
-        canalReservas = self.bot.get_channel(ID_RESERVAS)
-        hilos = canalReservas.threads
-        nombresHilos = [hilo.name for hilo in hilos]
-        idsHilos = [hilo.id for hilo in hilos]
+    async def tarea_integridad_ids(self):
 
-        # Agregar obras a la base de datos si no existen
-        for nombre, id_hilo in zip(nombresHilos, idsHilos):
-            obra = self.bot.bd.obras.obtenerObraPorHilo(id_hilo)
-            if obra is None:
-                logger.info(f"Creando obra '{nombre}' con hilo {id_hilo}")
-                self.bot.bd.obras.crearObra(nombre, id_hilo)
+        resultado_integridad = await servicio_integridad_ids(self.bot)
+        await servicio_log_integridad_ids(self.bot, resultado_integridad)
 
-    async def integridadIDs(self):
-        logger.info("Verificando integridad de IDs en fichas y reservas...")
+    async def tarea_estado_reservas(self):
 
-        fichas = self.bot.bd.fichas.obtenerTodasFichas()
-        eliminadas_fichas = 0
-        for ficha in fichas:
-            if not await self._ids_validos(ficha["id_hilo"], ficha["id_mensaje"]):
-                if self.bot.bd.fichas.eliminarFichaDefinitiva(ficha["id_ficha"]):
-                    eliminadas_fichas += 1
-                    logger.info(
-                        f"Eliminada ficha inválida id_ficha={ficha['id_ficha']} id_hilo={ficha['id_hilo']} id_mensaje={ficha['id_mensaje']}"
-                    )
-
-        reservas = self.bot.bd.reservas.obtenerTodasReservas()
-        eliminadas_reservas = 0
-        for reserva in reservas:
-            if not await self._ids_validos(reserva["id_hilo"], reserva["id_mensaje"]):
-                if self.bot.bd.reservas.eliminarReservaDefinitiva(
-                    reserva["id_reserva"]
-                ):
-                    eliminadas_reservas += 1
-                    logger.info(
-                        f"Eliminada reserva inválida id_reserva={reserva['id_reserva']} id_hilo={reserva['id_hilo']} id_mensaje={reserva['id_mensaje']}"
-                    )
-
-        logger.info(
-            f"Integridad de IDs completada: {eliminadas_fichas} fichas eliminadas, {eliminadas_reservas} reservas eliminadas."
+        resultado_estados = await servicio_actualizar_estados_reservas(bot=self.bot)
+        await servicio_log_actualizar_estados_reservas(
+            bot=self.bot, resultado=resultado_estados
         )
 
-    async def actualizarEstadosReservas(self):
-        logger.info("Actualizando estados de reservas por fecha de expiración...")
+    async def tarea_sincronizacion_obras(self):
 
-        reservas = self.bot.bd.reservas.obtenerTodasReservas()
-        hoy = datetime.now(tz=ZoneInfo("America/Mexico_City")).date()
-        actualizadas = 0
-
-        for reserva in reservas:
-            hilo = self.bot.get_channel(reserva["id_hilo"])
-            if hilo is None:
-                hilo = await self.bot.fetch_channel(reserva["id_hilo"])
-            mensaje = await hilo.fetch_message(reserva["id_mensaje"])
-            embed = mensaje.embeds[0]
-
-            if reserva["estado"] == "vencida":
-                continue
-
-            fecha_expiracion = datetime.strptime(
-                reserva["fecha_expiracion"], "%Y-%m-%d"
-            ).date()
-            if fecha_expiracion < hoy:
-                # Ya pasó la fecha de expiración
-                if self.bot.bd.reservas.actualizarEstadoReserva(
-                    reserva["id_reserva"], "vencida"
-                ):
-                    embed.color = discord.Color.red()
-                    embed.description = (
-                        f"Reserva expirada desde {reserva['fecha_expiracion']}"
-                    )
-                    actualizadas += 1
-                    logger.info(
-                        f"Reserva vencida: id_reserva={reserva['id_reserva']} fecha_expiracion={fecha_expiracion}"
-                    )
-            elif fecha_expiracion == hoy and reserva["estado"] == "activa":
-                # Hoy es el último día
-                if self.bot.bd.reservas.actualizarEstadoReserva(
-                    reserva["id_reserva"], "por_expirar"
-                ):
-                    embed.color = discord.Color.orange()
-                    actualizadas += 1
-                    logger.info(
-                        f"Reserva por expirar hoy: id_reserva={reserva['id_reserva']} fecha_expiracion={fecha_expiracion}"
-                    )
-
-            await mensaje.edit(embed=embed)
-
-        logger.info(
-            f"Actualización de estados de reservas completada: {actualizadas} reservas actualizadas."
+        resultado_sincronizacion = await servicio_sincronizar_obras(bot=self.bot)
+        await servicio_log_sincronizar_obras(
+            bot=self.bot, resultado=resultado_sincronizacion
         )
 
-    async def eliminarReservasVencidasAntiguas(self, dias: int = 7):
-        logger.info(
-            f"Buscando reservas vencidas hace más de {dias} días para eliminar..."
+    async def tarea_purgar_registros_antiguos(self):
+
+        resultado_purga = servicio_purgar_registros_antiguos(
+            bd=self.bot.bd, dias_tolerancia=7
+        )
+        await servicio_log_purgar_registros_antiguos(
+            bot=self.bot, resultado=resultado_purga
         )
 
-        reservas_vencidas = self.bot.bd.reservas.obtenerReservasVencidasAntiguas(dias)
+    def tarea_actividad_diaria(self):
+        bot_logger.info("--Reiniciando conteo de actividad diaria...")
+        self.bot.conteoMensajes.clear()
 
-        if not reservas_vencidas:
-            logger.info(f"No hay reservas vencidas hace más de {dias} días.")
-            return
+    async def tarea_aviso_pre_mensual(self):
+        bot_logger.info("--Enviando aviso pre-mensual...")
 
-        # Preparar embed para Discord
-        canalLogs = self.bot.get_channel(ID_LOGS_RESERVAS)
-        if canalLogs is None:
-            logger.error(
-                f"No se pudo obtener el canal de logs de reservas: {ID_LOGS_RESERVAS}"
-            )
-            return
+        await servicio_enviar_aviso_pre_mensual(self.bot)
 
-        eliminadas = 0
-        embed = discord.Embed(
-            title=f"Reservas Eliminadas por Vencimiento",
-            description=f"Reservas vencidas hace más de {dias} días",
-            color=discord.Color.red(),
-            timestamp=datetime.now(ZoneInfo("America/Mexico_City")),
-        )
+    async def tarea_purgar_usuarios_ausentes(self):
 
-        for reserva in reservas_vencidas:
-            try:
-                hilo = self.bot.get_channel(reserva["id_hilo"])
-                if hilo is None:
-                    hilo = await self.bot.fetch_channel(reserva["id_hilo"])
-                mensaje = await hilo.fetch_message(reserva["id_mensaje"])
-                await mensaje.delete()
-                # Formatear información de la reserva
-                info_reserva = (
-                    f"**ID:** {reserva['id_reserva']}\n"
-                    f"**Usuario:** {reserva['id_propietario']}\n"
-                    f"**Personaje:** {reserva['nombre_personaje']}\n"
-                    f"**Obra:** {reserva['id_obra']}\n"
-                    f"**Expiración:** {reserva['fecha_expiracion']}"
-                )
+        resultado = await servicio_purgar_usuarios_ausentes(self.bot)
+        await servicio_log_purgar_usuarios_ausentes(self.bot, resultado)
 
-                # Añadir campo al embed (máximo 25 campos)
-                embed.add_field(
-                    name=f"Reserva {eliminadas + 1}", value=info_reserva, inline=True
-                )
+    async def tarea_desactivar_usuarios_inactivos(self):
 
-                # Eliminar de la base de datos
-                if self.bot.bd.reservas.eliminarReservaDefinitiva(
-                    reserva["id_reserva"]
-                ):
-                    eliminadas += 1
-                    logger.info(
-                        f"Reserva vencida eliminada: id_reserva={reserva['id_reserva']}"
-                    )
-            except discord.NotFound:
-                logger.warning(
-                    f"Mensaje ya no existe para reserva {reserva['id_reserva']}"
-                )
-            except Exception as e:
-                logger.error(
-                    f"Error procesando reserva vencida {reserva['id_reserva']}: {e}",
-                    exc_info=True,
-                )
+        resultado = await servicio_desactivar_usuarios_inactivos(self.bot)
+        await servicio_log_desactivar_usuarios_inactivos(self.bot, resultado)
 
-        # Añadir footer con total
-        embed.set_footer(text=f"Total eliminadas: {eliminadas}")
-
-        try:
-            await canalLogs.send(embed=embed)
-        except Exception as e:
-            logger.error(f"Error enviando logs a Discord: {e}", exc_info=True)
-
-        logger.info(
-            f"Eliminación de reservas vencidas completada: {eliminadas} reservas eliminadas."
-        )
-
-    async def eliminarHilosEliminadosAntiguos(self, dias: int = 7):
-        logger.info(
-            f"Buscando fichas eliminadas hace más de {dias} días para borrar hilos..."
-        )
-
-        fichas_eliminadas = self.bot.bd.fichas.obtenerFichasEliminadasAntiguas(dias)
-        eliminados = 0
-        no_encontrados = 0
-
-        for ficha in fichas_eliminadas:
-            id_hilo = ficha["id_hilo"]
-            try:
-                thread = self.bot.get_channel(id_hilo)
-                if thread is None:
-                    thread = await self.bot.fetch_channel(id_hilo)
-
-                await thread.delete(
-                    reason=f"Eliminar hilo de ficha eliminada por más de {dias} días"
-                )
-                eliminados += 1
-                logger.info(
-                    f"Hilo eliminado: id_hilo={id_hilo} para ficha id_ficha={ficha['id_ficha']}"
-                )
-
-            except discord.NotFound:
-                no_encontrados += 1
-                logger.warning(
-                    f"Hilo no encontrado al intentar borrar id_hilo={id_hilo} para ficha id_ficha={ficha['id_ficha']}"
-                )
-            except discord.Forbidden as e:
-                logger.error(
-                    f"Permisos insuficientes para borrar hilo id_hilo={id_hilo} de ficha id_ficha={ficha['id_ficha']}: {e}",
-                    exc_info=True,
-                )
-            except Exception as e:
-                logger.error(
-                    f"Error borrando hilo id_hilo={id_hilo} de ficha id_ficha={ficha['id_ficha']}: {e}",
-                    exc_info=True,
-                )
-
-        logger.info(
-            f"Eliminación de hilos antiguos completada: {eliminados} hilos eliminados, {no_encontrados} no encontrados."
-        )
-
-    async def _ids_validos(self, id_hilo: int, id_mensaje: int) -> bool:
-        try:
-            thread = self.bot.get_channel(id_hilo)
-            if thread is None:
-                thread = await self.bot.fetch_channel(id_hilo)
-
-            await thread.fetch_message(id_mensaje)
-            return True
-
-        except discord.NotFound:
-            return False
-        except discord.Forbidden as e:
-            logger.error(
-                f"Permiso denegado al verificar ids {id_hilo}/{id_mensaje}: {e}",
-                exc_info=True,
-            )
-            return False
-        except Exception as e:
-            logger.error(
-                f"Error verificando IDs {id_hilo}/{id_mensaje}: {e}", exc_info=True
-            )
-            return False
-
-    # Diarias a las 23:59
+    # Se ejecuta diariamente a las 00:01 hora CDMX
     @tasks.loop(time=diarias)
-    async def Diarias(self):
-        print("Ejecutando tareas diarias...")
-        # Eliminar registros con IDs inválidos
-        await self.integridadIDs()
-        # Sincronizar obras del foro
-        await self.actualizarObras()
-        # Actualizar estados de reservas por expiración
-        await self.actualizarEstadosReservas()
-        # Borrar hilos de fichas eliminadas hace más de 7 días
-        await self.eliminarHilosEliminadosAntiguos()
-        # Eliminar reservas vencidas antiguas (y registrarlas)
-        await self.eliminarReservasVencidasAntiguas(dias=3)
+    async def tareas_diarias(self):
+        bot_logger.info("Ejecutando tareas diarias...")
 
-    # Mensuales el día 1 a las 00:00
-    @tasks.loop(time=medianoche)
-    async def Mensuales(self):
-        if datetime.now(ZoneInfo("America/Mexico_City")).day == 1:
-            print("Ejecutando tareas mensuales...")
-            # Eliminar usuarios que abandonaron el servidor
-            await self.eliminarUsuariosAusentes()
-            # Marcar fichas y reservas de usuarios inactivos como eliminadas/vencidas
-            await self.marcarInactivosPorEliminar()
+        # Ejecutar la tarea de integridad de IDs
+        await self.tarea_integridad_ids()
+        # Ejecutar la tarea de actualización de estados de reservas
+        await self.tarea_estado_reservas()
+        # Ejecutar la tarea de sincronización de obras
+        await self.tarea_sincronizacion_obras()
+        # Ejecutar la tarea de purga de registros antiguos
+        await self.tarea_purgar_registros_antiguos()
+        # Reiniciar el conteo de actividad diaria
+        self.tarea_actividad_diaria()
 
-    async def eliminarUsuariosAusentes(self):
-        logger.info("Verificando usuarios que abandonaron el servidor...")
-
-        usuarios = self.bot.bd.usuarios.obtenerTodosUsuarios()
-
-        # Get server from bot's guilds
-        servidores = self.bot.guilds
-        if not servidores:
-            logger.warning("Bot no está en ningún servidor")
+    # Se ejecuta a las 00:00 hora CDMX el día 28 de cada mes
+    @tasks.loop(time=mensuales)
+    async def aviso_pre_mensual(self):
+        # Ejecutar sólo si es día 28 del mes
+        if obtener_fecha_cdmx().day != 28:
             return
+        await self.tarea_aviso_pre_mensual()
 
-        servidor = servidores[0]
-        eliminados = 0
-
-        for usuario in usuarios:
-            id_usuario = usuario["id_usuario"]
-            try:
-                miembro = servidor.get_member(id_usuario)
-                if miembro is None:
-                    # Usuario no está en el servidor, eliminar (cascade elimina fichas/reservas)
-                    if self.bot.bd.usuarios.eliminarUsuario(id_usuario):
-                        eliminados += 1
-                        logger.info(
-                            f"Usuario eliminado por ausencia: id_usuario={id_usuario}"
-                        )
-            except Exception as e:
-                logger.error(
-                    f"Error verificando usuario {id_usuario}: {e}", exc_info=True
-                )
-
-        logger.info(
-            f"Limpieza de usuarios ausentes completada: {eliminados} usuarios eliminados."
-        )
-
-    async def marcarInactivosPorEliminar(self, dias: int = 5):
-        logger.info(
-            f"Marcando fichas y reservas de usuarios inactivos (>{dias} días)..."
-        )
-
-        usuarios_inactivos = self.bot.bd.usuarios.obtenerUsuariosInactivos(dias)
-        canal_advertencias = self.bot.get_channel(ID_ADVERTENCIAS)
-        if canal_advertencias is None:
-            logger.error(
-                f"No se pudo obtener el canal de advertencias: {ID_ADVERTENCIAS}"
-            )
+    # Se ejecuta mensualmente el día 1 a las 00:00 hora CDMX
+    @tasks.loop(time=mensuales)
+    async def tareas_mensuales(self):
+        if obtener_fecha_cdmx().day != 1:
             return
+        bot_logger.info("Ejecutando tareas mensuales...")
 
-        fichas_marcadas = 0
-        reservas_marcadas = 0
+        # Ejecutar la tarea de purga de usuarios ausentes
+        await self.tarea_purgar_usuarios_ausentes()
+        # Ejecutar la tarea de desactivación de usuarios inactivos
+        await self.tarea_desactivar_usuarios_inactivos()
 
-        for usuario in usuarios_inactivos:
-            id_usuario = usuario["id_usuario"]
-            try:
-                # Marcar fichas activas como eliminadas
-                fichas_count = self.bot.bd.fichas.marcarFichasEliminadasPorUsuario(
-                    id_usuario
-                )
-                if fichas_count:
-                    fichas_marcadas += fichas_count
+    @tareas_diarias.error
+    async def tareas_diarias_error(self, error: BaseException):
+        if isinstance(error, Error):
+            db_logger.error(
+                "Error de base de datos en el loop de tareas diarias.",
+                exc_info=(type(error), error, error.__traceback__),
+            )
+        else:
+            bot_logger.error(
+                "Error inesperado en el loop de tareas diarias.",
+                exc_info=(type(error), error, error.__traceback__),
+            )
 
-                # Marcar reservas activas como vencidas
-                reservas_count = self.bot.bd.reservas.marcarReservasVencidasPorUsuario(
-                    id_usuario
-                )
-                if reservas_count:
-                    reservas_marcadas += reservas_count
-
-                # Si se marcaron registros, enviar advertencia
-                if fichas_count or reservas_count:
-                    await self._enviarAdvertenciaInactividad(
-                        canal_advertencias, id_usuario
-                    )
-                    logger.info(
-                        f"Advertencia enviada a usuario inactivo {id_usuario}: {fichas_count} fichas, {reservas_count} reservas"
-                    )
-
-            except Exception as e:
-                logger.error(
-                    f"Error procesando usuario inactivo {id_usuario}: {e}",
-                    exc_info=True,
-                )
-
-        logger.info(
-            f"Marcado de inactivos completado: {fichas_marcadas} fichas marcadas, {reservas_marcadas} reservas marcadas."
+    @aviso_pre_mensual.error
+    async def aviso_pre_mensual_error(self, error: BaseException):
+        bot_logger.error(
+            "Error inesperado en el loop de aviso pre-mensual.",
+            exc_info=(type(error), error, error.__traceback__),
         )
 
-    async def _enviarAdvertenciaInactividad(
-        self, canal: discord.TextChannel, id_usuario: int
-    ):
-        try:
-            usuario = self.bot.get_user(id_usuario)
-            if usuario is None:
-                logger.warning(
-                    f"No se pudo obtener usuario {id_usuario} para advertencia"
-                )
-                return
-
-            # Crear hilo privado para la advertencia
-            hilo = await canal.create_thread(
-                name=f"Advertencia - {usuario.name}",
-                type=discord.ChannelType.private_thread,
+    @tareas_mensuales.error
+    async def tareas_mensuales_error(self, error: BaseException):
+        if isinstance(error, Error):
+            db_logger.error(
+                "Error de base de datos en el loop de tareas mensuales.",
+                exc_info=(type(error), error, error.__traceback__),
             )
-
-            embed = discord.Embed(
-                title="Advertencia de Inactividad",
-                description=(
-                    "Tus registros se han **eliminado** por inactividad.\n"
-                    "Renueva tus fichas con `/ficha restaurar' "
-                    "en la brevedad o serán eliminadas permanentemente.\n"
-                    "Haz de nuevo las reservas cuando sea posible."
-                ),
-                color=discord.Color.orange(),
-                timestamp=datetime.now(ZoneInfo("America/Mexico_City")),
-            )
-
-            await hilo.send(content=usuario.mention, embed=embed)
-
-        except discord.Forbidden as e:
-            logger.error(
-                f"Permisos insuficientes para crear hilo de advertencia para usuario {id_usuario}: {e}",
-                exc_info=True,
-            )
-        except Exception as e:
-            logger.error(
-                f"Error enviando advertencia a usuario {id_usuario}: {e}", exc_info=True
+        else:
+            bot_logger.error(
+                "Error inesperado en el loop de tareas mensuales.",
+                exc_info=(type(error), error, error.__traceback__),
             )
 
 
-async def setup(bot):
-    await bot.add_cog(TareasProgramadas(bot))
+async def setup(bot: OkoBot):
+    await bot.add_cog(TareasCog(bot))

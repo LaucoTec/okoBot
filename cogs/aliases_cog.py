@@ -1,50 +1,46 @@
-from typing import List
+from sqlite3 import Error
 
 import discord
 from discord import app_commands
+from discord.app_commands import CommandOnCooldown, MissingRole
 from discord.ext import commands
 
-from config import ID_VERIFICADOR
+from config import ID_VERIFICADOR, OkoBot
+from embeds.alias_embeds import (
+    embed_alias_crear,
+    embed_alias_eliminar,
+    embed_alias_listar_inicial,
+    embed_alias_log,
+)
+from embeds.embed_base import AccionesLogs, generico_error_comando
+from logs.loggers import audit_logger, bot_logger, db_logger
+from services.alias_services import (
+    EstadoServicioAliasCrear,
+    EstadoServicioAliasEliminar,
+    servicio_alias_autocompletar_alias,
+    servicio_alias_autocompletar_obra,
+    servicio_alias_crear,
+    servicio_alias_eliminar,
+    servicio_alias_listar_obras,
+    servicio_alias_log,
+)
+from views import AliasVista
 
 
-class ObraSelec(discord.ui.Select):
-    def __init__(self, obras):
-        self.obras = {str(o["id_obra"]): o for o in obras}
-        options = [
-            discord.SelectOption(label=o["nombre_obra"], value=str(o["id_obra"]))
-            for o in obras[:25]
-        ]
-
-        super().__init__(placeholder="Selecciona una obra", options=options)
-
-    async def callback(self, interaction: discord.Interaction):
-        idObra = self.values[0]
-        obraData = self.obras[idObra]
-        aliases = self.view.bot.bd.aliasObras.obtenerAliasesObra(idObra)
-
-        if not aliases:
-            await interaction.response.send_message(
-                f"No hay alias registrados para la obra '{obraData['nombre_obra']}'.",
-                ephemeral=True,
-            )
-            return
-
-        mensaje = f"\n".join([f"- {alias['alias']}" for alias in aliases])
-        mensaje = discord.Embed(
-            title=f"Alias de {obraData['nombre_obra']}",
-            description=mensaje,
-            color=discord.Color.blue(),
-        )
-        await interaction.response.edit_message(
-            content=f"Mostrando {len(aliases)} alias.", embed=mensaje
-        )
+async def autocompletar_obra(
+    interaction: discord.Interaction[OkoBot],
+    current: str,
+) -> list[app_commands.Choice[str]]:
+    bot = interaction.client
+    return servicio_alias_autocompletar_obra(bd=bot.bd, current=current)
 
 
-class AliasVista(discord.ui.View):
-    def __init__(self, bot, obras):
-        super().__init__()
-        self.bot = bot
-        self.add_item(ObraSelec(obras))
+async def autocompletar_alias(
+    interaction: discord.Interaction[OkoBot],
+    current: str,
+) -> list[app_commands.Choice[str]]:
+    bot = interaction.client
+    return servicio_alias_autocompletar_alias(bd=bot.bd, current=current)
 
 
 class AliasCog(commands.Cog):
@@ -53,111 +49,162 @@ class AliasCog(commands.Cog):
     para obras existentes, facilitando su identificación y búsqueda.
     """
 
-    def __init__(self, bot):
+    def __init__(self, bot: OkoBot):
         self.bot = bot
 
     aliasGroup = app_commands.Group(
         name="alias", description="Comandos para gestionar alias de obras"
     )
 
-    async def autocompletarObra(
-        self,
-        interaction: discord.Interaction,
-        current: str,
-    ) -> List[app_commands.Choice[str]]:
-        """Sugiere obras existentes conforme escribe."""
-        if len(current) < 3:
-            todasObras = self.bot.bd.obras.obtenerObras()
-        else:
-            resultado = self.bot.bd.buscarObraPorNombreOAlias(current)
-            if resultado:
-                todasObras = [resultado]
-            else:
-                todasObras = self.bot.bd.obras.buscarObrasPorNombre(current)
-
-        if not todasObras:
-            return []
-
-        return [
-            app_commands.Choice(name=obra["nombre_obra"], value=obra["nombre_obra"])
-            for obra in todasObras[:25]
-        ]
-
-    async def autocompletarAlias(
-        self,
-        interaction: discord.Interaction,
-        current: str,
-    ) -> List[app_commands.Choice[str]]:
-        """Sugiere alias existentes conforme escribe."""
-        if len(current) < 3:
-            todosAliases = self.bot.bd.aliasObras.obtenerAliasesObras()
-        else:
-            todosAliases = self.bot.bd.aliasObras.buscarAliasesPorNombre(current)
-
-        if not todosAliases:
-            return []
-
-        return [
-            app_commands.Choice(name=alias["alias"], value=alias["alias"])
-            for alias in todosAliases[:25]
-        ]
-
     @aliasGroup.command(
         name="crear", description="Crear un alias para una obra existente"
     )
     @app_commands.describe(alias="El alias a crear", obra="El nombre de la obra")
-    @app_commands.autocomplete(obra=autocompletarObra)
+    @app_commands.autocomplete(obra=autocompletar_obra)
     @app_commands.checks.has_role(ID_VERIFICADOR)
     async def crear_alias(
-        self, interaction: discord.Interaction, alias: str, obra: str
+        self, interaction: discord.Interaction, obra: str, alias: str
     ):
-        obraData = self.bot.bd.obras.obtenerObraPorNombre(obra)
-        if obraData is None:
-            await interaction.response.send_message(
-                f"No se encontró la obra '{obra}'.", ephemeral=True
-            )
-            return
+        resultado = servicio_alias_crear(bd=self.bot.bd, obra=obra, alias=alias)
+        embed = embed_alias_crear(estado=resultado.estado, obra=obra, alias=alias)
 
-        idObra = obraData["id_obra"]
-        idAlias = self.bot.bd.aliasObras.crearAliasObra(alias, idObra)
+        await interaction.response.send_message(
+            content="Creando un alias...", embed=embed, delete_after=60
+        )
 
-        if idAlias is not None:
-            await interaction.response.send_message(
-                f"Alias '{alias}' creado para la obra '{obra}'.", ephemeral=True
+        if (
+            resultado.estado == EstadoServicioAliasCrear.SUCCESS
+            and resultado.id_alias is not None
+        ):
+            embedLog = embed_alias_log(
+                accion=AccionesLogs.CREATE,
+                obra=obra,
+                alias=alias,
+                autor=interaction.user,
+                id_operacion=resultado.id_alias,
             )
-        else:
-            await interaction.response.send_message(
-                "Error al crear el alias.", ephemeral=True
+            await servicio_alias_log(
+                bot=self.bot, embed_log=embedLog, accion=AccionesLogs.CREATE
+            )
+
+            audit_logger.info(
+                f"Alias '{alias} - ID {resultado.id_alias}' creado para la obra '{obra}' por {interaction.user} (ID {interaction.user.id})"
             )
 
     @aliasGroup.command(name="eliminar", description="Eliminar un alias existente")
     @app_commands.describe(alias="El alias a eliminar")
-    @app_commands.autocomplete(alias=autocompletarAlias)
+    @app_commands.autocomplete(alias=autocompletar_alias)
     @app_commands.checks.has_role(ID_VERIFICADOR)
     async def eliminar_alias(self, interaction: discord.Interaction, alias: str):
-        aliasData = self.bot.bd.aliasObras.obtenerObraPorAlias(alias)
-        if aliasData is None:
-            await interaction.response.send_message(
-                f"No se encontró el alias '{alias}'.", ephemeral=True
-            )
-            return
 
-        idAlias = aliasData["id_alias"]
-        self.bot.bd.aliasObras.eliminarAliasObra(idAlias)
+        resultado = servicio_alias_eliminar(bd=self.bot.bd, alias=alias)
+
+        embed = embed_alias_eliminar(estado=resultado.estado, alias=alias)
+
         await interaction.response.send_message(
-            f"Alias '{alias}' eliminado.", ephemeral=True
+            content="Eliminando un alias...", embed=embed, delete_after=60
         )
+
+        if resultado.estado == EstadoServicioAliasEliminar.SUCCESS:
+            if resultado.id_eliminado is None or resultado.obra_asociada is None:
+                raise RuntimeError(
+                    "Un resultado exitoso de eliminación debe incluir el ID y la obra."
+                )
+
+            embedLog = embed_alias_log(
+                accion=AccionesLogs.DELETE,
+                obra=resultado.obra_asociada,
+                alias=alias,
+                autor=interaction.user,
+                id_operacion=resultado.id_eliminado,
+            )
+            await servicio_alias_log(
+                bot=self.bot, embed_log=embedLog, accion=AccionesLogs.DELETE
+            )
+
+            audit_logger.info(
+                f"Alias '{alias} - ID {resultado.id_eliminado}' eliminado de la obra '{resultado.obra_asociada}' por {interaction.user} (ID {interaction.user.id})"
+            )
 
     @aliasGroup.command(
         name="listar", description="Listar todos los alias registrados por obra"
     )
-    @app_commands.describe()
     async def listar_aliases(self, interaction: discord.Interaction):
-        obras = self.bot.bd.obras.obtenerObras()
-        view = AliasVista(self.bot, obras)
-        await interaction.response.send_message(
-            "Selecciona una obra para ver sus alias:", view=view, ephemeral=True
-        )
+        obras = servicio_alias_listar_obras(bd=self.bot.bd)
+
+        if obras:
+            embed = embed_alias_listar_inicial(estado=EstadoServicioAliasCrear.SUCCESS)
+        else:
+            embed = embed_alias_listar_inicial(
+                estado=EstadoServicioAliasCrear.ERROR_NOT_FOUND
+            )
+
+        if obras:
+            view = AliasVista(bd=self.bot.bd, obras=obras)
+            await interaction.response.send_message(
+                "Mostrando alias...\n-# Pulsa los botones para ver otras opciones en el menú desplegable.",
+                embed=embed,
+                view=view,
+                ephemeral=True,
+            )
+        else:
+            await interaction.response.send_message(
+                "No hay alias disponibles para mostrar.",
+                embed=embed,
+                ephemeral=True,
+            )
+
+    async def cog_app_command_error(
+        self, interaction: discord.Interaction, error: app_commands.AppCommandError
+    ):
+
+        if isinstance(error, CommandOnCooldown):
+            tiempo = int(error.retry_after)
+            minutos = tiempo // 60
+            segundos = tiempo % 60
+            embed = generico_error_comando(
+                descripcion=f"Espere ⏱️ {minutos} minutos con {segundos} segundos antes de usar este comando nuevamente."
+            )
+        elif isinstance(error, MissingRole):
+            embed = generico_error_comando(
+                descripcion="Esta acción esta reservada para nuestros Archivistas. 🔎"
+            )
+        elif isinstance(error, app_commands.CommandInvokeError):
+            embed = generico_error_comando(
+                descripcion="Ha surgido un error de nuestro lado, lo intentaremos resolver pronto."
+            )
+            if isinstance(error.original, Error):
+                db_logger.error(
+                    f"Error no manejado: {error.original}",
+                    exc_info=(
+                        type(error.original),
+                        error.original,
+                        error.original.__traceback__,
+                    ),
+                )
+            else:
+                bot_logger.error(
+                    f"Error no manejado: {error.original}",
+                    exc_info=(
+                        type(error.original),
+                        error.original,
+                        error.original.__traceback__,
+                    ),
+                )
+        else:
+            embed = generico_error_comando(
+                descripcion="Error desconocido, favor de informar a un administrador."
+            )
+            bot_logger.error(
+                f"Error no manejado: {error}",
+                exc_info=(type(error), error, error.__traceback__),
+            )
+        if not interaction.response.is_done():
+            await interaction.response.send_message(
+                embed=embed, ephemeral=True, delete_after=20
+            )
+        else:
+            await interaction.followup.send(embed=embed, ephemeral=True)
 
 
 async def setup(bot):

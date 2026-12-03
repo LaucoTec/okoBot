@@ -1,15 +1,13 @@
 import sqlite3 as sql
 
 from db.queries import AsistenteDeConsultas
-from logs.loggers.db_logger import logger
-from utils.utils import normStr
+from models.db_models import SincronizacionReserva
+from models.reservation_models import EstadoReserva
+from utils.text_utils import normalizar_texto
 
 
 class RepoReservas(AsistenteDeConsultas):
-    def __init__(self, conexion):
-        super().__init__(conexion)
-
-    def crearReserva(
+    def crear_reserva(
         self,
         id_propietario: int,
         nombre_personaje: str,
@@ -17,353 +15,504 @@ class RepoReservas(AsistenteDeConsultas):
         fecha_expiracion: str,
         enlace_imagen: str,
         id_hilo: int,
-        id_mensaje=None,
-    ):
-        try:
-            nombre_normalizado = normStr(nombre_personaje)
-            cursor = self.ejecutar(
-                """
-                INSERT INTO reservas (id_propietario, nombre_personaje, nombre_normalizado, id_obra, fecha_expiracion, enlace_imagen, id_hilo, id_mensaje) 
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+        id_mensaje: int | None = None,
+    ) -> int:
+        """Crea una nueva reserva en la base de datos."""
+
+        nombre_normalizado = normalizar_texto(nombre_personaje)
+        cursor = self.ejecutar(
+            """
+            INSERT INTO reservas (
+                id_propietario, nombre_personaje, nombre_normalizado, id_obra,
+                fecha_expiracion, enlace_imagen, id_hilo, id_mensaje, sincronizado
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+        """,
+            (
+                id_propietario,
+                nombre_personaje,
+                nombre_normalizado,
+                id_obra,
+                fecha_expiracion,
+                enlace_imagen,
+                id_hilo,
+                id_mensaje,
+                SincronizacionReserva.DESINCRONIZADO,
+            ),
+        )
+        id_reserva = cursor.lastrowid
+        if id_reserva is None:
+            raise RuntimeError("No se pudo obtener el ID de la nueva reserva.")
+
+        return id_reserva
+
+    def obtener_reserva_por_id(self, id_reserva: int) -> sql.Row | None:
+        """Obtiene una reserva por su ID."""
+
+        return self.consulta_uno(
+            """
+            SELECT * FROM reservas WHERE id_reserva = ?;
+        """,
+            (id_reserva,),
+        )
+
+    # TODO: Revisar si es necesaria esta función
+    def obtener_reservas(self) -> list[sql.Row]:
+        """Obtiene todas las reservas de la base de datos."""
+
+        return self.consulta_todos("""
+            SELECT * FROM reservas;
+        """)
+
+    def obtener_reserva_por_nombre_normalizado(self, nombre: str) -> sql.Row | None:
+        """Obtiene una reserva por su nombre normalizado. Devuelve la reserva más reciente si hay varias con el mismo nombre."""
+
+        nombre_normalizado = normalizar_texto(nombre)
+        return self.consulta_uno(
+            """
+            SELECT * FROM reservas WHERE nombre_normalizado = ? ORDER BY fecha_reserva DESC;
+        """,
+            (nombre_normalizado,),
+        )
+
+    # TODO: Verifica si esta función es necesaria
+    def obtener_reservas_por_nombre_normalizado(self, nombre: str) -> list[sql.Row]:
+        """Obtiene todas las reservas que coinciden con el nombre normalizado, ordenadas por fecha de reserva descendente."""
+
+        nombre_normalizado = normalizar_texto(nombre)
+        return self.consulta_todos(
+            """
+            SELECT * FROM reservas WHERE nombre_normalizado = ? ORDER BY fecha_reserva DESC;
+        """,
+            (nombre_normalizado,),
+        )
+
+    # TODO: Verifica si esta función es necesaria junto a la anterior
+    def obtener_reservas_similares_por_nombre_normalizado(
+        self, nombre: str
+    ) -> list[sql.Row]:
+        """Obtiene todas las reservas que contienen el nombre normalizado, ordenadas por fecha de reserva descendente."""
+
+        nombre_normalizado = normalizar_texto(nombre)
+        patron = f"%{nombre_normalizado}%"
+        return self.consulta_todos(
+            """
+            SELECT * FROM reservas WHERE nombre_normalizado LIKE ? ORDER BY fecha_reserva DESC;
+        """,
+            (patron,),
+        )
+
+    def obtener_reservas_por_usuario(self, id_propietario: int) -> list[sql.Row]:
+        """Obtiene todas las reservas de un usuario específico, ordenadas por fecha de reserva descendente."""
+
+        return self.consulta_todos(
+            """
+            SELECT * FROM reservas WHERE id_propietario = ? ORDER BY fecha_reserva DESC;
+        """,
+            (id_propietario,),
+        )
+
+    def obtener_reservas_cancelables_por_usuario(
+        self, id_propietario: int
+    ) -> list[sql.Row]:
+        """Obtiene las reservas activas o por expirar que el usuario puede cancelar."""
+
+        return self.consulta_todos(
+            """
+            SELECT * FROM reservas
+            WHERE id_propietario = ? AND estado IN (?, ?)
+            ORDER BY fecha_reserva DESC;
             """,
-                (
-                    id_propietario,
-                    nombre_personaje,
-                    nombre_normalizado,
-                    id_obra,
-                    fecha_expiracion,
-                    enlace_imagen,
-                    id_hilo,
-                    id_mensaje,
-                ),
-            )
+            (
+                id_propietario,
+                EstadoReserva.ACTIVA.value,
+                EstadoReserva.POR_EXPIRAR.value,
+            ),
+        )
 
-            return cursor.lastrowid if cursor is not None else None
+    def obtener_reservas_cancelables(self) -> list[sql.Row]:
+        """Obtiene todas las reservas que pueden ser canceladas por un verificador."""
 
-        except sql.Error as e:
-            logger.error(
-                f"Error creando reserva para usuario {id_propietario}: {e}",
-                exc_info=True,
-            )
-            raise
-
-    def obtenerReserva(self, id_reserva: int):
-        try:
-            return self.consultaUno(
-                """
-                SELECT * FROM reservas WHERE id_reserva = ?;
+        return self.consulta_todos(
+            """
+            SELECT * FROM reservas
+            WHERE estado IN (?, ?)
+            ORDER BY fecha_reserva DESC;
             """,
-                (id_reserva,),
-            )
+            (EstadoReserva.ACTIVA.value, EstadoReserva.POR_EXPIRAR.value),
+        )
 
-        except sql.Error as e:
-            logger.error(f"Error obteniendo reserva {id_reserva}: {e}", exc_info=True)
+    def obtener_reserva_cancelable_por_nombre(self, nombre: str) -> sql.Row | None:
+        """Obtiene una reserva cancelable por su nombre normalizado."""
+
+        return self.consulta_uno(
+            """
+            SELECT * FROM reservas
+            WHERE nombre_normalizado = ? AND estado IN (?, ?)
+            ORDER BY fecha_reserva DESC
+            LIMIT 1;
+            """,
+            (
+                normalizar_texto(nombre),
+                EstadoReserva.ACTIVA.value,
+                EstadoReserva.POR_EXPIRAR.value,
+            ),
+        )
+
+    def obtener_reservas_por_obra(self, id_obra: int) -> list[sql.Row]:
+        """Obtiene todas las reservas de una obra específica, ordenadas por fecha de reserva descendente."""
+
+        return self.consulta_todos(
+            """
+            SELECT * FROM reservas WHERE id_obra = ? ORDER BY fecha_reserva DESC;
+        """,
+            (id_obra,),
+        )
+
+    def obtener_reservas_activas_por_usuario(
+        self, id_propietario: int
+    ) -> list[sql.Row]:
+        """Obtiene todas las reservas de un usuario específico que sigan activas, ordenadas por fecha de reserva descendente."""
+
+        return self.consulta_todos(
+            """
+            SELECT * FROM reservas
+            WHERE id_propietario = ? AND estado IN (?, ?)
+            ORDER BY fecha_reserva DESC;
+        """,
+            (
+                id_propietario,
+                EstadoReserva.ACTIVA.value,
+                EstadoReserva.POR_EXPIRAR.value,
+            ),
+        )
+
+    # TODO: Revisar si se está usando realmente esta función
+    def obtener_reservas_por_expiracion(self, fecha_expiracion: str) -> list[sql.Row]:
+        """Obtiene todas las reservas que expiran antes o en la fecha dada, ordenadas por fecha de expiración ascendente."""
+
+        return self.consulta_todos(
+            """
+            SELECT * FROM reservas WHERE fecha_expiracion <= ? ORDER BY fecha_expiracion ASC;
+        """,
+            (fecha_expiracion,),
+        )
+
+    # TODO: Revisar si se está usando realmente esta función, parece muy específica
+    def obtener_reserva_por_nombre_y_obra(
+        self, nombre: str, id_obra: int
+    ) -> sql.Row | None:
+        """Obtiene una reserva por su nombre normalizado y obra. Devuelve la reserva más reciente si hay varias con el mismo nombre y obra."""
+
+        nombre_normalizado = normalizar_texto(nombre)
+        return self.consulta_uno(
+            """
+            SELECT * FROM reservas WHERE nombre_normalizado = ? AND id_obra = ? ORDER BY fecha_reserva DESC;
+        """,
+            (nombre_normalizado, id_obra),
+        )
+
+    def obtener_reservas_vencidas_antiguas(self, dias: int) -> list[sql.Row]:
+        """Obtiene reservas vencidas o canceladas cuya fecha de estado superó la tolerancia."""
+
+        return self.consulta_todos(
+            """
+            SELECT * FROM reservas
+            WHERE estado IN (?, ?)
+                AND fecha_estado <= DATETIME('now', ?)
+            ORDER BY fecha_estado ASC;
+        """,
+            (
+                EstadoReserva.VENCIDA.value,
+                EstadoReserva.CANCELADA.value,
+                f"-{dias} days",
+            ),
+        )
+
+    def obtener_reservas_pendientes(self) -> list[sql.Row]:
+        """Obtiene todas las reservas que no han sido sincronizadas con el sistema externo."""
+
+        return self.consulta_todos(
+            """
+            SELECT * FROM reservas WHERE sincronizado != 0;
+        """
+        )
+
+    def renovar_reserva(
+        self, id_reserva: int, id_propietario: int, fecha_expiracion: str
+    ) -> sql.Row | None:
+        """Renueva una reserva elegible del propietario y la deja pendiente de sincronización."""
+
+        cursor = self.ejecutar(
+            """
+            UPDATE reservas
+            SET fecha_reserva = CURRENT_TIMESTAMP,
+                fecha_expiracion = ?,
+                fecha_estado = CURRENT_TIMESTAMP,
+                estado = ?,
+                sincronizado = CASE
+                    WHEN id_mensaje IS NULL THEN ?
+                    ELSE ?
+                END
+            WHERE id_reserva = ?
+                AND id_propietario = ?
+                AND estado IN (?, ?);
+        """,
+            (
+                fecha_expiracion,
+                EstadoReserva.ACTIVA.value,
+                SincronizacionReserva.SIN_ID_MENSAJE,
+                SincronizacionReserva.DESINCRONIZADO,
+                id_reserva,
+                id_propietario,
+                EstadoReserva.ACTIVA.value,
+                EstadoReserva.POR_EXPIRAR.value,
+            ),
+        )
+        if cursor.rowcount == 0:
             return None
 
-    def obtenerReservaPorNombreNormalizado(self, nombre: str):
-        try:
-            nombre_normalizado = normStr(nombre)
-            return self.consultaUno(
-                """
-                SELECT * FROM reservas WHERE nombre_normalizado = ?;
-            """,
-                (nombre_normalizado,),
-            )
+        return self.obtener_reserva_por_id(id_reserva=id_reserva)
 
-        except sql.Error as e:
-            logger.error(
-                f"Error obteniendo reserva por nombre '{nombre_normalizado}': {e}",
-                exc_info=True,
-            )
+    def actualizar_estado_reserva(
+        self, id_reserva: int, nuevo_estado: EstadoReserva | str
+    ) -> bool:
+        """Actualiza el estado y deja pendiente la sincronización del mensaje."""
+        try:
+            estado = EstadoReserva(nuevo_estado)
+        except ValueError as exc:
+            estados_validos = ", ".join(estado.value for estado in EstadoReserva)
+            raise ValueError(
+                f"El estado debe ser uno de: {estados_validos}."
+            ) from exc
+
+        cursor = self.ejecutar(
+            """
+            UPDATE reservas
+            SET estado = ?, fecha_estado = CURRENT_TIMESTAMP,
+                sincronizado = CASE
+                    WHEN id_mensaje IS NULL THEN ?
+                    ELSE ?
+                END
+            WHERE id_reserva = ? AND estado IN (?, ?);
+        """,
+            (
+                estado.value,
+                SincronizacionReserva.SIN_ID_MENSAJE,
+                SincronizacionReserva.DESINCRONIZADO,
+                id_reserva,
+                EstadoReserva.ACTIVA.value,
+                EstadoReserva.POR_EXPIRAR.value,
+            ),
+        )
+
+        return cursor.rowcount > 0
+
+    def cancelar_reserva(
+        self, id_reserva: int, id_propietario: int
+    ) -> sql.Row | None:
+        """Cancela una reserva elegible del propietario y la marca pendiente de sincronización."""
+
+        cursor = self.ejecutar(
+            """
+            UPDATE reservas
+            SET estado = ?, fecha_estado = CURRENT_TIMESTAMP,
+                sincronizado = CASE
+                    WHEN id_mensaje IS NULL THEN ?
+                    ELSE ?
+                END
+            WHERE id_reserva = ?
+                AND id_propietario = ?
+                AND estado IN (?, ?);
+            """,
+            (
+                EstadoReserva.CANCELADA.value,
+                SincronizacionReserva.SIN_ID_MENSAJE,
+                SincronizacionReserva.DESINCRONIZADO,
+                id_reserva,
+                id_propietario,
+                EstadoReserva.ACTIVA.value,
+                EstadoReserva.POR_EXPIRAR.value,
+            ),
+        )
+        if cursor.rowcount == 0:
             return None
 
-    def obtenerReservasPorNombreNormalizado(self, nombre: str):
-        try:
-            nombre_normalizado = normStr(nombre)
-            return self.consultaTodos(
-                """
-                SELECT * FROM reservas WHERE nombre_normalizado = ? ORDER BY fecha_reserva DESC;
-            """,
-                (nombre_normalizado,),
-            )
+        return self.obtener_reserva_por_id(id_reserva=id_reserva)
 
-        except sql.Error as e:
-            logger.error(
-                f"Error obteniendo reservas por nombre '{nombre_normalizado}': {e}",
-                exc_info=True,
-            )
-            return []
-
-    def obtenerReservasSimilaresPorNombreNormalizado(self, nombre: str):
-        try:
-            nombre_normalizado = normStr(nombre)
-            patron = f"%{nombre_normalizado}%"
-            return self.consultaTodos(
-                """
-                SELECT * FROM reservas WHERE nombre_normalizado LIKE ? ORDER BY fecha_reserva DESC;
-            """,
-                (patron,),
-            )
-
-        except sql.Error as e:
-            logger.error(
-                f"Error obteniendo reservas por nombre '{nombre_normalizado}': {e}",
-                exc_info=True,
-            )
-            return []
-
-    def obtenerReservasPorUsuario(self, id_propietario: int):
-        try:
-            return self.consultaTodos(
-                """
-                SELECT * FROM reservas WHERE id_propietario = ? ORDER BY fecha_reserva DESC;
-            """,
-                (id_propietario,),
-            )
-
-        except sql.Error as e:
-            logger.error(
-                f"Error obteniendo reservas para usuario {id_propietario}: {e}",
-                exc_info=True,
-            )
-            return []
-
-    def obtenerReservasPorObra(self, id_obra: int):
-        try:
-            return self.consultaTodos(
-                """
-                SELECT * FROM reservas WHERE id_obra = ? ORDER BY fecha_reserva DESC;
-            """,
-                (id_obra,),
-            )
-
-        except sql.Error as e:
-            logger.error(
-                f"Error obteniendo reservas para obra {id_obra}: {e}", exc_info=True
-            )
-            return []
-
-    def obtenerReservasPorUsuarioEstado(self, id_propietario: int, estado: str):
-        try:
-            return self.consultaTodos(
-                """
-                SELECT * FROM reservas WHERE id_propietario = ? AND estado = ? ORDER BY fecha_reserva DESC;
-            """,
-                (id_propietario, estado),
-            )
-
-        except sql.Error as e:
-            logger.error(
-                f"Error obteniendo reservas para usuario {id_propietario} con estado '{estado}': {e}",
-                exc_info=True,
-            )
-            return []
-
-    def obtenerReservasPorExpiracion(self, fecha_expiracion: str):
-        try:
-            return self.consultaTodos(
-                """
-                SELECT * FROM reservas WHERE fecha_expiracion <= ? ORDER BY fecha_expiracion ASC;
-            """,
-                (fecha_expiracion,),
-            )
-
-        except sql.Error as e:
-            logger.error(
-                f"Error obteniendo reservas por expiración {fecha_expiracion}: {e}",
-                exc_info=True,
-            )
-            return []
-
-    def obtenerReservaPorNombreYObra(self, nombre: str, id_obra: int):
-        try:
-            nombre_normalizado = normStr(nombre)
-            return self.consultaUno(
-                """
-                SELECT * FROM reservas WHERE nombre_normalizado = ? AND id_obra = ?;
-            """,
-                (nombre_normalizado, id_obra),
-            )
-
-        except sql.Error as e:
-            logger.error(
-                f"Error obteniendo reserva por nombre '{nombre_normalizado}' y obra {id_obra}: {e}",
-                exc_info=True,
-            )
-            return None
-
-    def renovarReserva(self, id_reserva: int, fecha_fin: str):
-        try:
-            cursor = self.ejecutar(
-                """
-                                   UPDATE reservas SET fecha_reserva = CURRENT_TIMESTAMP, fecha_expiracion = ?, fecha_estado = CURRENT_TIMESTAMP, estado = 'activa' WHERE id_reserva = ?;
-                                   """,
-                (fecha_fin, id_reserva),
-            )
-            return cursor is not None and cursor.rowcount > 0
-
-        except sql.Error as e:
-            logger.error(f"Error renovando la reserva {id_reserva}: {e}", exc_info=True)
-            raise
-
-    def actualizarEstadoReserva(self, id_reserva: int, nuevo_estado: str):
-        if nuevo_estado not in ("activa", "vencida", "por_expirar"):
-            logger.warning(f"Estado inválido para reserva {id_reserva}: {nuevo_estado}")
-            return False
-
-        try:
-            cursor = self.ejecutar(
-                """
-                UPDATE reservas SET estado = ?, fecha_estado = CURRENT_TIMESTAMP WHERE id_reserva = ?;
-            """,
-                (nuevo_estado, id_reserva),
-            )
-
-            return cursor is not None and cursor.rowcount > 0
-
-        except sql.Error as e:
-            logger.error(
-                f"Error actualizando estado de reserva {id_reserva}: {e}", exc_info=True
-            )
-            raise
-
-    def editarReserva(
+    def actualizar_obra_e_hilo(
         self,
         id_reserva: int,
         nuevo_id_obra: int,
         nuevo_id_hilo: int,
         nuevo_id_mensaje: int,
-    ):
-        try:
-            cursor = self.ejecutar(
-                """
-                UPDATE reservas SET id_obra = ?, id_hilo = ?, id_mensaje = ? WHERE id_reserva = ?;
+    ) -> bool:
+        """Actualiza el ID de obra, hilo y mensaje asociado a una reserva."""
+
+        cursor = self.ejecutar(
+            """
+            UPDATE reservas SET id_obra = ?, id_hilo = ?, id_mensaje = ? WHERE id_reserva = ?;
+        """,
+            (nuevo_id_obra, nuevo_id_hilo, nuevo_id_mensaje, id_reserva),
+        )
+
+        return cursor.rowcount > 0
+
+    def mover_reserva_si_sigue_igual(
+        self,
+        id_reserva: int,
+        id_obra_actual: int,
+        id_hilo_actual: int,
+        id_mensaje_actual: int | None,
+        estado_actual: EstadoReserva,
+        fecha_expiracion_actual: str,
+        id_obra_nueva: int,
+        id_hilo_nuevo: int,
+        id_mensaje_nuevo: int,
+    ) -> bool:
+        """Cambia la ubicación sólo si la reserva no cambió durante el traslado."""
+
+        cursor = self.ejecutar(
+            """
+            UPDATE reservas
+            SET id_obra = ?, id_hilo = ?, id_mensaje = ?, sincronizado = ?
+            WHERE id_reserva = ?
+                AND id_obra = ?
+                AND id_hilo = ?
+                AND id_mensaje IS ?
+                AND estado = ?
+                AND fecha_expiracion = ?;
             """,
-                (nuevo_id_obra, nuevo_id_hilo, nuevo_id_mensaje, id_reserva),
+            (
+                id_obra_nueva,
+                id_hilo_nuevo,
+                id_mensaje_nuevo,
+                SincronizacionReserva.SINCRONIZADO,
+                id_reserva,
+                id_obra_actual,
+                id_hilo_actual,
+                id_mensaje_actual,
+                estado_actual.value,
+                fecha_expiracion_actual,
+            ),
+        )
+        return cursor.rowcount > 0
+
+    # TODO: Revisar si es redundante con la función anterior
+    def actualizar_mensaje_reserva(
+        self, id_reserva: int, nuevo_id_mensaje: int
+    ) -> bool:
+        """Actualiza el ID del mensaje asociado a una reserva."""
+
+        cursor = self.ejecutar(
+            """
+            UPDATE reservas SET id_mensaje = ? WHERE id_reserva = ?;
+        """,
+            (nuevo_id_mensaje, id_reserva),
+        )
+
+        return cursor.rowcount > 0
+
+    # TODO: Revisar si es redundante con la función anterior
+    def actualizar_obra_id_reserva(self, id_reserva: int, nuevo_id_obra: int) -> bool:
+        """Actualiza el ID de obra asociado a una reserva."""
+
+        cursor = self.ejecutar(
+            """
+            UPDATE reservas SET id_obra = ? WHERE id_reserva = ?;
+        """,
+            (nuevo_id_obra, id_reserva),
+        )
+
+        return cursor.rowcount > 0
+
+    def actualizar_sincronizacion_reserva(
+        self, id_reserva: int, nuevo_estado: int
+    ) -> bool:
+        """Actualiza el estado de sincronización de una reserva."""
+
+        if nuevo_estado not in (0, 1, 2, 3):
+            raise ValueError(
+                "El estado de sincronización debe ser 0 (sincronizado), 1 (desincronizado), 2 (sin ID de mensaje) o 3 (referencia inválida)."
             )
 
-            return cursor is not None and cursor.rowcount > 0
+        cursor = self.ejecutar(
+            """
+            UPDATE reservas SET sincronizado = ? WHERE id_reserva = ?;
+        """,
+            (nuevo_estado, id_reserva),
+        )
 
-        except sql.Error as e:
-            logger.error(
-                f"Error actualizando mensaje de reserva {id_reserva}: {e}",
-                exc_info=True,
-            )
-            raise
+        return cursor.rowcount > 0
 
-    def editarMensajeIdReserva(self, id_reserva: int, nuevo_id_mensaje: int):
-        try:
-            cursor = self.ejecutar(
-                """
-                UPDATE reservas SET id_mensaje = ? WHERE id_reserva = ?;
-            """,
-                (nuevo_id_mensaje, id_reserva),
-            )
+    def marcar_reserva_sincronizada_si_sigue_igual(
+        self,
+        id_reserva: int,
+        id_mensaje: int,
+        estado: EstadoReserva,
+        fecha_expiracion: str,
+    ) -> bool:
+        """Marca una reserva sincronizada sólo si no cambió mientras se editaba su mensaje."""
 
-            return cursor is not None and cursor.rowcount > 0
+        cursor = self.ejecutar(
+            """
+            UPDATE reservas
+            SET sincronizado = ?
+            WHERE id_reserva = ?
+                AND id_mensaje = ?
+                AND estado = ?
+                AND fecha_expiracion = ?;
+        """,
+            (
+                SincronizacionReserva.SINCRONIZADO,
+                id_reserva,
+                id_mensaje,
+                estado.value,
+                fecha_expiracion,
+            ),
+        )
+        return cursor.rowcount > 0
 
-        except sql.Error as e:
-            logger.error(
-                f"Error actualizando mensaje de reserva {id_reserva}: {e}",
-                exc_info=True,
-            )
-            raise
+    def actualizar_mensaje_y_sincronizacion_reserva(
+        self, id_reserva: int, nuevo_id_mensaje: int
+    ) -> bool:
+        """Guarda el mensaje de Discord y marca la reserva sincronizada en una sola operación."""
+        cursor = self.ejecutar(
+            """
+            UPDATE reservas
+            SET id_mensaje = ?, sincronizado = ?
+            WHERE id_reserva = ?;
+        """,
+            (
+                nuevo_id_mensaje,
+                SincronizacionReserva.SINCRONIZADO,
+                id_reserva,
+            ),
+        )
+        return cursor.rowcount > 0
 
-    def editarObraIdReserva(self, id_reserva: int, nuevo_id_obra: int):
-        try:
-            cursor = self.ejecutar(
-                """
-                UPDATE reservas SET id_obra = ? WHERE id_reserva = ?;
-            """,
-                (nuevo_id_obra, id_reserva),
-            )
+    # TODO: Refactorizar servicio para eliminar esta función
+    def marcarReservasVencidasPorUsuario(self, id_usuario: int) -> int:
+        """Marca todas las reservas activas de un usuario como vencidas. Devuelve el número de reservas actualizadas."""
 
-            return cursor is not None and cursor.rowcount > 0
+        cursor = self.ejecutar(
+            """
+            UPDATE reservas SET estado = 'vencida', fecha_estado = CURRENT_TIMESTAMP
+            WHERE id_propietario = ? AND estado = 'activa'
+        """,
+            (id_usuario,),
+        )
 
-        except sql.Error as e:
-            logger.error(
-                f"Error actualizando mensaje de reserva {id_reserva}: {e}",
-                exc_info=True,
-            )
-            raise
+        return cursor.rowcount
 
-    def obtenerTodasReservas(self):
-        try:
-            return self.consultaTodos("""
-                SELECT * FROM reservas;
-            """)
+    def eliminar_reserva_definitiva(self, id_reserva: int) -> bool:
+        """Elimina una reserva de la base de datos. Devuelve True si se eliminó una reserva."""
 
-        except sql.Error as e:
-            logger.error(f"Error obteniendo todas las reservas: {e}", exc_info=True)
-            return []
+        cursor = self.ejecutar(
+            """
+            DELETE FROM reservas WHERE id_reserva = ?;
+        """,
+            (id_reserva,),
+        )
 
-    def obtenerReservasVencidasAntiguas(self, dias: int):
-        try:
-            return self.consultaTodos(
-                """
-                SELECT * FROM reservas
-                WHERE estado = 'vencida'
-                  AND fecha_expiracion <= DATETIME('now', ?)
-            """,
-                (f"-{dias} days",),
-            )
-
-        except sql.Error as e:
-            logger.error(
-                f"Error obteniendo reservas vencidas antiguas: {e}", exc_info=True
-            )
-            return []
-
-    def marcarReservasVencidasPorUsuario(self, id_usuario: int):
-        try:
-            cursor = self.ejecutar(
-                """
-                UPDATE reservas SET estado = 'vencida', fecha_estado = CURRENT_TIMESTAMP
-                WHERE id_propietario = ? AND estado = 'activa'
-            """,
-                (id_usuario,),
-            )
-
-            return cursor is not None and cursor.rowcount
-
-        except sql.Error as e:
-            logger.error(
-                f"Error marcando reservas como vencidas para usuario {id_usuario}: {e}",
-                exc_info=True,
-            )
-            raise
-
-    def eliminarReservaDefinitiva(self, id_reserva: int):
-        try:
-            cursor = self.ejecutar(
-                """
-                DELETE FROM reservas WHERE id_reserva = ?;
-            """,
-                (id_reserva,),
-            )
-
-            return cursor is not None and cursor.rowcount > 0
-
-        except sql.Error as e:
-            logger.error(
-                f"Error eliminando definitivamente reserva {id_reserva}: {e}",
-                exc_info=True,
-            )
-            raise
-
-    def obtenerAutorDeReserva(self, id_reserva: int):
-        try:
-            return self.consultaUno(
-                """
-                SELECT u.* FROM usuarios u
-                JOIN reservas r ON u.id_usuario = r.id_propietario
-                WHERE r.id_reserva = ?;
-            """,
-                (id_reserva,),
-            )
-
-        except sql.Error as e:
-            logger.error(
-                f"Error obteniendo autor de reserva {id_reserva}: {e}", exc_info=True
-            )
-            return None
+        return cursor.rowcount > 0

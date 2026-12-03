@@ -1,130 +1,99 @@
 import sqlite3 as sql
 
 from db.queries import AsistenteDeConsultas
-from logs.loggers.db_logger import logger
-from utils.utils import normStr
+from utils.text_utils import normalizar_texto
 
 
 class RepoObras(AsistenteDeConsultas):
-    def __init__(self, conexion):
-        super().__init__(conexion)
+    def crear_obra(self, nombre_obra: str, id_hilo: int) -> int:
+        """Crea una nueva obra en la base de datos. Devuelve el ID de la nueva obra."""
 
-    def crearObra(self, nombre_obra: str, id_hilo: int):
-        try:
-            nombre_normalizado = normStr(nombre_obra)
-            cursor = self.ejecutar(
-                """
-                INSERT OR IGNORE INTO obras (nombre_obra, nombre_normalizado, id_hilo) VALUES (?, ?, ?);
-            """,
-                (nombre_obra, nombre_normalizado, id_hilo),
-            )
+        nombre_normalizado = normalizar_texto(nombre_obra)
+        cursor = self.ejecutar(
+            """
+            INSERT INTO obras (nombre_obra, nombre_normalizado, id_hilo) VALUES (?, ?, ?);
+        """,
+            (nombre_obra, nombre_normalizado, id_hilo),
+        )
+        id_obra = cursor.lastrowid
+        if id_obra is None:
+            raise RuntimeError("No se pudo obtener el ID de la nueva obra.")
 
-            if cursor is not None and cursor.rowcount > 0:
-                return cursor.lastrowid
-            else:
-                return self.obtenerObraPorNombre(nombre_obra)["id_obra"]
+        return id_obra
 
-        except sql.Error as e:
-            logger.error(f"Error creando obra '{nombre_obra}': {e}", exc_info=True)
-            raise
+    def obtener_obra_por_id(self, id_obra: int) -> sql.Row | None:
+        """Obtiene una obra por su ID. Devuelve un objeto sql.Row con los datos de la obra, o None si no se encontró ninguna obra con ese ID."""
 
-    def obtenerObra(self, id_obra: int):
-        try:
-            return self.consultaUno(
-                """
-                SELECT * FROM obras WHERE id_obra = ?;
-            """,
-                (id_obra,),
-            )
+        return self.consulta_uno(
+            """
+            SELECT * FROM obras WHERE id_obra = ?;
+        """,
+            (id_obra,),
+        )
 
-        except sql.Error as e:
-            logger.error(f"Error obteniendo obra {id_obra}: {e}", exc_info=True)
-            return None
+    # TODO: Evaluar si esta función es necesaria
+    def obtener_obras(self) -> list[sql.Row]:
+        """Obtiene todas las obras registradas en la base de datos, ordenadas por nombre. Devuelve una lista de objetos sql.Row con los datos de cada obra."""
 
-    def obtenerObras(self):
-        try:
-            return self.consultaTodos("""
-                SELECT * FROM obras ORDER BY nombre_obra;
-            """)
+        return self.consulta_todos("""
+            SELECT * FROM obras ORDER BY nombre_obra;
+        """)
 
-        except sql.Error as e:
-            logger.error(f"Error obteniendo todas las obras: {e}", exc_info=True)
-            return []
+    def obtener_obra_por_nombre_normalizado(self, nombre_obra: str) -> sql.Row | None:
+        """Obtiene una obra por su nombre normalizado. Devuelve un objeto sql.Row con los datos de la obra, o None si no se encontró ninguna obra con ese nombre normalizado."""
 
-    def obtenerObraPorNombre(self, nombre_obra: str):
-        try:
-            nombre_normalizado = normStr(nombre_obra)
-            return self.consultaUno(
-                """
-                SELECT * FROM obras WHERE nombre_normalizado = ?;
-            """,
-                (nombre_normalizado,),
-            )
+        nombre_normalizado = normalizar_texto(nombre_obra)
+        return self.consulta_uno(
+            """
+            SELECT * FROM obras WHERE nombre_normalizado = ?;
+        """,
+            (nombre_normalizado,),
+        )
 
-        except sql.Error as e:
-            logger.error(
-                f"Error obteniendo obra por nombre '{nombre_obra}': {e}", exc_info=True
-            )
-            return None
+    # TODO: Evaluar si esta función es necesaria
+    def buscar_obras_por_nombre_normalizado(self, nombre_obra: str) -> list[sql.Row]:
+        """Busca obras cuyo nombre normalizado contenga el texto dado. Devuelve una lista de objetos sql.Row con los datos de las obras encontradas, ordenadas por nombre."""
 
-    def buscarObrasPorNombre(self, nombre_obra: str):
-        try:
-            nombre_normalizado = normStr(nombre_obra)
-            return self.consultaTodos(
-                """
-                SELECT * FROM obras WHERE nombre_normalizado LIKE ? ORDER BY nombre_obra;
-            """,
-                (f"%{nombre_normalizado}%",),
-            )
+        nombre_normalizado = normalizar_texto(nombre_obra)
+        return self.consulta_todos(
+            """
+            SELECT * FROM obras WHERE nombre_normalizado LIKE ? ORDER BY nombre_obra;
+        """,
+            (f"%{nombre_normalizado}%",),
+        )
 
-        except sql.Error as e:
-            logger.error(
-                f"Error buscando obras por nombre '{nombre_obra}': {e}", exc_info=True
-            )
-            return []
+    def obtener_obra_por_hilo(self, id_hilo: int) -> sql.Row | None:
+        """Obtiene una obra por el ID de su hilo asociado. Devuelve un objeto sql.Row con los datos de la obra, o None si no se encontró ninguna obra con ese ID de hilo."""
 
-    def obtenerObraPorHilo(self, id_hilo: int):
-        try:
-            return self.consultaUno(
-                """
-                SELECT * FROM obras WHERE id_hilo = ?;
-            """,
-                (id_hilo,),
-            )
+        return self.consulta_uno(
+            """
+            SELECT * FROM obras WHERE id_hilo = ?;
+        """,
+            (id_hilo,),
+        )
 
-        except sql.Error as e:
-            logger.error(
-                f"Error obteniendo obra por hilo {id_hilo}: {e}", exc_info=True
-            )
-            return None
+    # TODO: Evaluar si esta función es necesaria
+    def actualizar_obra(self, id_obra: int, nombre_obra: str) -> bool:
+        """Actualiza el nombre de una obra. Devuelve True si se actualizó la obra, o False si no se encontró ninguna obra con ese ID."""
 
-    def actualizarObra(self, id_obra: int, nombre_obra: str, id_hilo: int):
-        try:
-            nombre_normalizado = normStr(nombre_obra)
-            cursor = self.ejecutar(
-                """
-                UPDATE obras SET nombre_obra = ?, nombre_normalizado = ?, id_hilo = ? WHERE id_obra = ?;
-            """,
-                (nombre_obra, nombre_normalizado, id_hilo, id_obra),
-            )
+        nombre_normalizado = normalizar_texto(nombre_obra)
+        cursor = self.ejecutar(
+            """
+            UPDATE obras SET nombre_obra = ?, nombre_normalizado = ? WHERE id_obra = ?;
+        """,
+            (nombre_obra, nombre_normalizado, id_obra),
+        )
 
-            return cursor is not None and cursor.rowcount > 0
+        return cursor.rowcount > 0
 
-        except sql.Error as e:
-            logger.error(f"Error actualizando obra {id_obra}: {e}", exc_info=True)
-            raise
+    def eliminar_obra(self, id_obra: int) -> bool:
+        """Elimina una obra de la base de datos. Devuelve True si se eliminó la obra, o False si no se encontró ninguna obra con ese ID."""
 
-    def eliminarObra(self, id_obra: int):
-        try:
-            cursor = self.ejecutar(
-                """
-                DELETE FROM obras WHERE id_obra = ?;
-            """,
-                (id_obra,),
-            )
+        cursor = self.ejecutar(
+            """
+            DELETE FROM obras WHERE id_obra = ?;
+        """,
+            (id_obra,),
+        )
 
-            return cursor is not None and cursor.rowcount > 0
-
-        except sql.Error as e:
-            logger.error(f"Error eliminando obra {id_obra}: {e}", exc_info=True)
-            raise
+        return cursor.rowcount > 0

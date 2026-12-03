@@ -1,118 +1,101 @@
 import sqlite3 as sql
 
 from db.queries import AsistenteDeConsultas
-from logs.loggers.db_logger import logger
-from utils.utils import normStr
+from utils.text_utils import normalizar_texto
 
 
 class RepoAliasObras(AsistenteDeConsultas):
-    def __init__(self, conexion):
-        super().__init__(conexion)
+    def crear_alias_obra(self, alias: str, id_obra: int) -> int:
+        """Crea un nuevo alias para una obra."""
 
-    def crearAliasObra(self, alias: str, id_obra: int):
-        try:
-            nombre_normalizado = normStr(alias)
-            cursor = self.ejecutar(
-                """
-                INSERT INTO alias_obras (alias, id_obra, alias_normalizado) VALUES (?, ?, ?);
-            """,
-                (alias, id_obra, nombre_normalizado),
-            )
+        nombre_normalizado = normalizar_texto(alias)
 
-            return cursor.lastrowid if cursor is not None else None
+        cursor = self.ejecutar(
+            """
+            INSERT INTO alias_obras (alias, id_obra, alias_normalizado) VALUES (?, ?, ?);
+        """,
+            (alias, id_obra, nombre_normalizado),
+        )
 
-        except sql.Error as e:
-            logger.error(
-                f"Error creando alias '{alias}' para obra {id_obra}: {e}", exc_info=True
-            )
-            raise
+        nuevo_alias = cursor.lastrowid
+        if nuevo_alias is None:
+            raise RuntimeError("No se pudo obtener el ID del nuevo alias.")
 
-    def obtenerAliasesObras(self):
-        try:
-            return self.consultaTodos("""
-                SELECT * FROM alias_obras;
-            """)
+        return nuevo_alias
 
-        except sql.Error as e:
-            logger.error(
-                f"Error obteniendo todos los alias de obras: {e}", exc_info=True
-            )
-            return []
+    def obtener_aliases_obras(self) -> list[sql.Row]:
+        """Obtiene todos los alias de obras registrados."""
 
-    def obtenerAliasObra(self, id_alias: int):
-        try:
-            return self.consultaUno(
-                """
-                SELECT * FROM alias_obras WHERE id_alias = ?;
-            """,
-                (id_alias,),
-            )
+        return self.consulta_todos("""
+            SELECT * FROM alias_obras;
+        """)
 
-        except sql.Error as e:
-            logger.error(f"Error obteniendo alias {id_alias}: {e}", exc_info=True)
-            return None
+    def obtener_alias_por_id(self, id_alias: int) -> sql.Row | None:
+        """Obtiene un alias de obra por su ID."""
 
-    def obtenerAliasesObra(self, id_obra: int):
-        try:
-            return self.consultaTodos(
-                """
-                SELECT * FROM alias_obras WHERE id_obra = ?;
-            """,
-                (id_obra,),
-            )
+        return self.consulta_uno(
+            """
+            SELECT * FROM alias_obras WHERE id_alias = ?;
+        """,
+            (id_alias,),
+        )
 
-        except sql.Error as e:
-            logger.error(
-                f"Error obteniendo aliases para obra {id_obra}: {e}", exc_info=True
-            )
-            return []
+    def obtener_aliases_por_id_obra(self, id_obra: int) -> list[sql.Row]:
+        """Obtiene todos los alias asociados a una obra por su ID."""
 
-    def buscarAliasesPorNombre(self, nombre_alias: str):
-        try:
-            nombre_normalizado = normStr(nombre_alias)
-            return self.consultaTodos(
-                """
-                SELECT * FROM alias_obras WHERE alias_normalizado LIKE ? ORDER BY alias;
-            """,
-                (f"%{nombre_normalizado}%",),
-            )
+        return self.consulta_todos(
+            """
+            SELECT * FROM alias_obras WHERE id_obra = ?;
+        """,
+            (id_obra,),
+        )
 
-        except sql.Error as e:
-            logger.error(
-                f"Error buscando aliases por nombre '{nombre_alias}': {e}",
-                exc_info=True,
-            )
-            return []
+    def obtener_aliases_por_nombre(self, nombre_alias: str) -> list[sql.Row]:
+        """Busca alias de obras que coincidan parcialmente con un nombre dado."""
 
-    def obtenerObraPorAlias(self, alias: str):
-        try:
-            nombre_normalizado = normStr(alias)
-            return self.consultaUno(
-                """
-                SELECT o.* FROM obras o
-                JOIN alias_obras a ON o.id_obra = a.id_obra
-                WHERE a.alias_normalizado = ?;
-            """,
-                (nombre_normalizado,),
-            )
+        nombre_normalizado = normalizar_texto(nombre_alias)
 
-        except sql.Error as e:
-            logger.error(
-                f"Error obteniendo obra por alias '{alias}': {e}", exc_info=True
-            )
-            return None
+        return self.consulta_todos(
+            """
+            SELECT * FROM alias_obras WHERE alias_normalizado LIKE ? ORDER BY alias;
+        """,
+            (f"%{nombre_normalizado}%",),
+        )
 
-    def eliminarAliasObra(self, id_alias: int):
-        try:
-            cursor = self.ejecutar(
-                """
-                DELETE FROM alias_obras WHERE id_alias = ?;
-            """,
-                (id_alias,),
-            )
+    def obtener_alias_por_nombre_exacto(self, nombre_alias: str) -> sql.Row | None:
+        """Busca un alias de obra que coincida exactamente con un nombre dado."""
 
-            return cursor is not None and cursor.rowcount > 0
+        nombre_normalizado = normalizar_texto(nombre_alias)
 
-        except sql.Error as e:
-            logger.error(f"Error eliminando alias {id_alias}: {e}", exc_info=True)
-            raise
+        return self.consulta_uno(
+            """
+            SELECT * FROM alias_obras WHERE alias_normalizado = ? ORDER BY alias;
+        """,
+            (nombre_normalizado,),
+        )
+
+    def obtener_obra_por_alias(self, alias: str) -> sql.Row | None:
+        """Obtiene la obra asociada a un alias dado."""
+
+        nombre_normalizado = normalizar_texto(alias)
+
+        return self.consulta_uno(
+            """
+            SELECT o.* FROM obras o
+            JOIN alias_obras a ON o.id_obra = a.id_obra
+            WHERE a.alias_normalizado = ?;
+        """,
+            (nombre_normalizado,),
+        )
+
+    def eliminar_alias_obra(self, id_alias: int) -> bool:
+        """Elimina un alias de obra por su ID."""
+
+        cursor = self.ejecutar(
+            """
+            DELETE FROM alias_obras WHERE id_alias = ?;
+        """,
+            (id_alias,),
+        )
+
+        return cursor.rowcount > 0
