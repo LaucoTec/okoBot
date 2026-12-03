@@ -1,5 +1,5 @@
 from datetime import date
-from sqlite3 import SQLITE_CONSTRAINT_UNIQUE, Error, IntegrityError
+from sqlite3 import SQLITE_CONSTRAINT_UNIQUE, Error, IntegrityError, Row
 
 from discord import (
     Attachment,
@@ -51,7 +51,20 @@ from utils.time_utils import (
     timestamp_sqlite_a_cdmx,
 )
 
-ID_OBRA_INFO_SOLICITUDES = 9
+TEXTO_OBRA_DEFAULT_NORMALIZADO = "solicitud"
+
+
+def _obtener_obra_default(bd: BaseDeDatos) -> Row:
+    obras = bd.obras.buscar_obras_por_nombre_normalizado(
+        nombre_obra=TEXTO_OBRA_DEFAULT_NORMALIZADO
+    )
+    if len(obras) != 1:
+        raise RuntimeError(
+            "Se esperaba una única obra predeterminada que contuviera "
+            f"'{TEXTO_OBRA_DEFAULT_NORMALIZADO}' en nombre_normalizado; "
+            f"se encontraron {len(obras)}."
+        )
+    return obras[0]
 
 
 async def obtener_datos_reserva(bot: OkoBot, id_reserva: int) -> DatosReserva | None:
@@ -110,13 +123,7 @@ def servicio_rerserva_autocompletar_obra(
             todasObras = bd.obras.buscar_obras_por_nombre_normalizado(current)
 
     if not todasObras:
-        obra_default = bd.obras.obtener_obra_por_id(id_obra=ID_OBRA_INFO_SOLICITUDES)
-        if obra_default is None:
-            raise RuntimeError(
-                "No se encontró la obra predeterminada Info y solicitudes "
-                f"(ID {ID_OBRA_INFO_SOLICITUDES})."
-            )
-        todasObras = [obra_default]
+        todasObras = [_obtener_obra_default(bd)]
 
     return [
         app_commands.Choice(name=obra["nombre_obra"], value=obra["nombre_obra"])
@@ -127,7 +134,10 @@ def servicio_rerserva_autocompletar_obra(
 def servicio_reserva_autocompletar_mover(
     bd: BaseDeDatos, current: str
 ) -> list[app_commands.Choice[str]]:
-    reservas = bd.reservas.obtener_reservas_por_obra(id_obra=ID_OBRA_INFO_SOLICITUDES)
+    obra_default = _obtener_obra_default(bd)
+    reservas = bd.reservas.obtener_reservas_por_obra(
+        id_obra=obra_default["id_obra"]
+    )
     texto = normalizar_texto(current)
     if texto:
         reservas = [
@@ -157,7 +167,8 @@ def servicio_obra_destino_autocompletar(
         else:
             obras = bd.obras.buscar_obras_por_nombre_normalizado(current)
 
-    obras = [obra for obra in obras if obra["id_obra"] != ID_OBRA_INFO_SOLICITUDES]
+    id_obra_default = _obtener_obra_default(bd)["id_obra"]
+    obras = [obra for obra in obras if obra["id_obra"] != id_obra_default]
     return [
         app_commands.Choice(name=obra["nombre_obra"], value=obra["nombre_obra"])
         for obra in obras[:25]
@@ -556,9 +567,10 @@ async def servicio_reservas_mover(
     reserva_nombre: str,
     obra_destino_nombre: str,
 ) -> EjecucionReservaMover:
+    id_obra_default = _obtener_obra_default(bot.bd)["id_obra"]
     reserva_db = bot.bd.reservas.obtener_reserva_por_nombre_y_obra(
         nombre=reserva_nombre,
-        id_obra=ID_OBRA_INFO_SOLICITUDES,
+        id_obra=id_obra_default,
     )
     if reserva_db is None:
         return EjecucionReservaMover(
@@ -581,7 +593,7 @@ async def servicio_reservas_mover(
     obra_destino = bot.bd.buscar_obra_por_nombre_o_alias(obra_destino_nombre)
     if (
         obra_destino is None
-        or obra_destino["id_obra"] == ID_OBRA_INFO_SOLICITUDES
+        or obra_destino["id_obra"] == id_obra_default
         or obra_destino["id_obra"] == reserva.id_obra
         or obra_destino["id_hilo"] == reserva.id_hilo
     ):
