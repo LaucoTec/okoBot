@@ -1,19 +1,15 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from sqlite3 import Error
-
-from discord import HTTPException, Thread
 
 from config import OkoBot
 from db.repos import RepoReservas
-from embeds.reservation_embeds import embed_reserva
 from logs.loggers import bot_logger, db_logger
 from models.db_models import SincronizacionReserva
-from models.reservation_models import EstadoReserva
+from models.reservation_models import DatosReserva, EstadoReserva
 from services.reservation_services import (
+    intentar_sincronizar_mensaje_reserva,
     obtener_datos_reserva,
-    servicio_log_reserva_eliminada,
 )
-from utils.discord_utils import obtener_canal_mensajes, obtener_mensaje
 from utils.time_utils import fecha_iso_a_fecha, obtener_fecha_cdmx
 
 
@@ -23,6 +19,8 @@ class CambioEstadoReserva:
     estado_actual: EstadoReserva
     estado_nuevo: EstadoReserva
     nombre_reserva: str
+    fecha_expiracion: str
+    datos_reserva: DatosReserva | None = None
 
 
 @dataclass
@@ -30,6 +28,9 @@ class ResultadoActualizacionEstado:
     reservas_por_expirar: list[CambioEstadoReserva]
     reservas_vencidas: list[CambioEstadoReserva]
     reservas_por_sincronizar: list[CambioEstadoReserva]
+    reservas_sincronizacion_pendiente: list[CambioEstadoReserva] = field(
+        default_factory=list
+    )
 
 
 def _determinar_nuevo_estado(
@@ -60,18 +61,10 @@ def detectar_cambios_estado_reserva(bd: RepoReservas) -> ResultadoActualizacionE
         reservas_por_expirar=[],
         reservas_vencidas=[],
         reservas_por_sincronizar=[],
+        reservas_sincronizacion_pendiente=[],
     )
 
     for reserva in reservas:
-        if (
-            reserva["sincronizado"] == SincronizacionReserva.DESINCRONIZADO
-            and reserva["id_mensaje"] is None
-        ):
-            bot_logger.warning(
-                f"La reserva {reserva['id_reserva']} sigue pendiente de publicarse; se omite la actualización de estado."
-            )
-            continue
-
         estado_actual = EstadoReserva(reserva["estado"])
         if estado_actual in {
             EstadoReserva.CANCELADA,
@@ -85,6 +78,7 @@ def detectar_cambios_estado_reserva(bd: RepoReservas) -> ResultadoActualizacionE
                         estado_actual=estado_actual,
                         estado_nuevo=estado_actual,
                         nombre_reserva=reserva["nombre_personaje"],
+                        fecha_expiracion=reserva["fecha_expiracion"],
                     )
                 )
             continue
@@ -93,12 +87,23 @@ def detectar_cambios_estado_reserva(bd: RepoReservas) -> ResultadoActualizacionE
             fecha_expiracion=reserva["fecha_expiracion"], estado_actual=estado_actual
         )
 
+        if (
+            reserva["sincronizado"] == SincronizacionReserva.DESINCRONIZADO
+            and reserva["id_mensaje"] is None
+            and nuevo_estado is not EstadoReserva.VENCIDA
+        ):
+            bot_logger.warning(
+                f"La reserva {reserva['id_reserva']} sigue pendiente de publicarse; se omite la actualización de estado."
+            )
+            continue
+
         if nuevo_estado != estado_actual:
             cambio = CambioEstadoReserva(
                 id_reserva=reserva["id_reserva"],
                 estado_actual=estado_actual,
                 estado_nuevo=nuevo_estado,
                 nombre_reserva=reserva["nombre_personaje"],
+                fecha_expiracion=reserva["fecha_expiracion"],
             )
             if nuevo_estado == EstadoReserva.POR_EXPIRAR:
                 resultado.reservas_por_expirar.append(cambio)
@@ -113,6 +118,7 @@ def detectar_cambios_estado_reserva(bd: RepoReservas) -> ResultadoActualizacionE
                     estado_actual=estado_actual,
                     estado_nuevo=estado_actual,
                     nombre_reserva=reserva["nombre_personaje"],
+                    fecha_expiracion=reserva["fecha_expiracion"],
                 )
             )
 
@@ -138,12 +144,15 @@ async def actualizar_mensajes_estado_reserva(
     por_expirar = []
     vencidas = []
     sincronizadas = []
+    pendientes = []
 
     for cambio in cambios:
-        datos_reserva = await obtener_datos_reserva(
-            bot=bot,
-            id_reserva=cambio.id_reserva,
-        )
+        datos_reserva = cambio.datos_reserva
+        if datos_reserva is None:
+            datos_reserva = await obtener_datos_reserva(
+                bot=bot,
+                id_reserva=cambio.id_reserva,
+            )
 
         if datos_reserva is None:
             bot_logger.error(
@@ -154,6 +163,9 @@ async def actualizar_mensajes_estado_reserva(
             bot_logger.warning(
                 f"La reserva con ID {cambio.id_reserva} no tiene un mensaje asociado; se omite la sincronización."
             )
+            if cambio.estado_nuevo is EstadoReserva.VENCIDA:
+                vencidas.append(cambio)
+                continue
             try:
                 guardada = bot.bd.reservas.actualizar_sincronizacion_reserva(
                     id_reserva=cambio.id_reserva,
@@ -172,84 +184,64 @@ async def actualizar_mensajes_estado_reserva(
                 )
             continue
 
+        if not await intentar_sincronizar_mensaje_reserva(
+            bot=bot, reserva=datos_reserva
+        ):
+            if cambio.estado_nuevo is EstadoReserva.VENCIDA:
+                vencidas.append(cambio)
+                pendientes.append(cambio)
+            continue
+
+        if cambio.estado_nuevo is EstadoReserva.VENCIDA:
+            vencidas.append(cambio)
+            continue
+
         try:
-            hilo = await obtener_canal_mensajes(bot, datos_reserva.id_hilo)
-            if not isinstance(hilo, Thread):
-                bot_logger.warning(
-                    f"El canal con ID {datos_reserva.id_hilo} no es un hilo o no existe. No se puede actualizar el mensaje de la reserva con ID {cambio.id_reserva}."
-                )
-                continue
-
-            mensaje = await obtener_mensaje(
-                canal=hilo,
-                mensaje_id=datos_reserva.id_mensaje,
+            guardada = bot.bd.reservas.marcar_reserva_sincronizada_si_sigue_igual(
+                id_reserva=cambio.id_reserva,
+                id_mensaje=datos_reserva.id_mensaje,
+                estado=datos_reserva.estado,
+                fecha_expiracion=datos_reserva.fecha_expiracion.isoformat(),
             )
-            if mensaje is None:
-                bot_logger.warning(
-                    f"No se pudo encontrar el mensaje con ID {datos_reserva.id_mensaje} en el hilo con ID {datos_reserva.id_hilo}. No se puede actualizar el mensaje de la reserva con ID {cambio.id_reserva}."
-                )
-                continue
-
-            await mensaje.edit(embed=embed_reserva(datos_reserva))
-        except HTTPException as e:
-            bot_logger.error(
-                f"No se pudo actualizar el mensaje de la reserva con ID {cambio.id_reserva}. Error: {e}"
+        except Error:
+            db_logger.error(
+                f"No se pudo actualizar la sincronización de la reserva con ID {cambio.id_reserva}.",
+                exc_info=True,
             )
             continue
-        else:
+
+        if not guardada:
+            bot_logger.error(
+                f"La reserva {cambio.id_reserva} cambió mientras se "
+                "actualizaba su mensaje; se conservará pendiente de sincronización."
+            )
             try:
-                guardada = bot.bd.reservas.marcar_reserva_sincronizada_si_sigue_igual(
+                pendiente = bot.bd.reservas.actualizar_sincronizacion_reserva(
                     id_reserva=cambio.id_reserva,
-                    id_mensaje=datos_reserva.id_mensaje,
-                    estado=datos_reserva.estado,
-                    fecha_expiracion=datos_reserva.fecha_expiracion.isoformat(),
+                    nuevo_estado=SincronizacionReserva.DESINCRONIZADO,
                 )
             except Error:
                 db_logger.error(
-                    f"No se pudo actualizar la sincronización de la reserva con ID {cambio.id_reserva}.",
+                    f"No se pudo dejar pendiente la sincronización de la "
+                    f"reserva {cambio.id_reserva}.",
                     exc_info=True,
                 )
-                continue
+            else:
+                if not pendiente:
+                    bot_logger.error(
+                        f"No se encontró la reserva {cambio.id_reserva} para "
+                        "dejar pendiente su sincronización."
+                    )
+            continue
 
-            if not guardada:
-                bot_logger.error(
-                    f"La reserva {cambio.id_reserva} cambió mientras se "
-                    "actualizaba su mensaje; se conservará pendiente de sincronización."
-                )
-                try:
-                    pendiente = bot.bd.reservas.actualizar_sincronizacion_reserva(
-                        id_reserva=cambio.id_reserva,
-                        nuevo_estado=SincronizacionReserva.DESINCRONIZADO,
-                    )
-                except Error:
-                    db_logger.error(
-                        f"No se pudo dejar pendiente la sincronización de la "
-                        f"reserva {cambio.id_reserva}.",
-                        exc_info=True,
-                    )
-                else:
-                    if not pendiente:
-                        bot_logger.error(
-                            f"No se encontró la reserva {cambio.id_reserva} para "
-                            "dejar pendiente su sincronización."
-                        )
-                continue
-
-            if cambio.id_reserva in ids_por_sincronizar:
-                sincronizadas.append(cambio)
-                if datos_reserva.estado == EstadoReserva.CANCELADA:
-                    await servicio_log_reserva_eliminada(
-                        bot=bot,
-                        reserva=datos_reserva,
-                        sincronizacion_reintentada=True,
-                    )
-            elif cambio.estado_nuevo == EstadoReserva.POR_EXPIRAR:
-                por_expirar.append(cambio)
-            elif cambio.estado_nuevo == EstadoReserva.VENCIDA:
-                vencidas.append(cambio)
+        if cambio.id_reserva in ids_por_sincronizar:
+            sincronizadas.append(cambio)
+        elif cambio.estado_nuevo == EstadoReserva.POR_EXPIRAR:
+            por_expirar.append(cambio)
 
     return ResultadoActualizacionEstado(
         reservas_por_expirar=por_expirar,
         reservas_vencidas=vencidas,
         reservas_por_sincronizar=sincronizadas,
+        reservas_sincronizacion_pendiente=pendientes,
     )

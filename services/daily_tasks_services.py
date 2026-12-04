@@ -12,6 +12,7 @@ from embeds.daily_task_embeds import (
     log_sincronizacion_obras,
 )
 from logs.loggers import audit_logger, bot_logger, db_logger
+from models.reservation_models import EstadoReserva
 from services.tasks.expired_records import (
     ResultadoLimpiezaRegistros,
     detectar_registros_antiguos,
@@ -25,11 +26,15 @@ from services.tasks.reservation_state_task import (
     actualizar_mensajes_estado_reserva,
     detectar_cambios_estado_reserva,
 )
+from services.reservation_services import (
+    obtener_datos_reserva,
+)
 from services.tasks.universes_update_task import (
     ResultadoSincronizacionObras,
     detectar_actualizaciones_obras,
 )
 from utils.discord_utils import obtener_canal_mensajes
+from utils.time_utils import obtener_fecha_cdmx
 
 
 @dataclass
@@ -196,13 +201,35 @@ async def servicio_actualizar_estados_reservas(
 
     for reserva in resultado.reservas_vencidas:
         try:
-            if bot.bd.reservas.actualizar_estado_reserva(
-                reserva.id_reserva, reserva.estado_nuevo.value
-            ):
+            datos_reserva = await obtener_datos_reserva(
+                bot=bot, id_reserva=reserva.id_reserva
+            )
+            if datos_reserva is None:
+                bot_logger.error(
+                    f"No se pudieron recuperar los datos de la reserva "
+                    f"{reserva.id_reserva} antes de eliminarla por vencimiento."
+                )
+                continue
+
+            datos_reserva.estado = EstadoReserva.VENCIDA
+            datos_reserva.fecha_estado = obtener_fecha_cdmx().date()
+            eliminada = bot.bd.reservas.eliminar_reserva_vencida_si_sigue_igual(
+                id_reserva=reserva.id_reserva,
+                estado_actual=reserva.estado_actual,
+                fecha_expiracion=reserva.fecha_expiracion,
+            )
+            if eliminada:
+                reserva.datos_reserva = datos_reserva
                 reservas_vencidas.append(reserva)
+            else:
+                bot_logger.warning(
+                    f"La reserva {reserva.id_reserva} cambió antes de "
+                    "eliminarse por vencimiento."
+                )
         except Error:
             db_logger.error(
-                f"No se pudo actualizar el estado de la reserva {reserva.nombre_reserva} con ID {reserva.id_reserva}.",
+                f"No se pudo eliminar la reserva vencida {reserva.nombre_reserva} "
+                f"con ID {reserva.id_reserva}.",
                 exc_info=True,
             )
             continue
@@ -211,6 +238,7 @@ async def servicio_actualizar_estados_reservas(
         reservas_por_expirar=reservas_por_expirar,
         reservas_vencidas=reservas_vencidas,
         reservas_por_sincronizar=resultado.reservas_por_sincronizar,
+        reservas_sincronizacion_pendiente=[],
     )
     actualizaciones = await actualizar_mensajes_estado_reserva(cambios, bot)
 
@@ -218,6 +246,9 @@ async def servicio_actualizar_estados_reservas(
         reservas_por_expirar=actualizaciones.reservas_por_expirar,
         reservas_vencidas=actualizaciones.reservas_vencidas,
         reservas_por_sincronizar=actualizaciones.reservas_por_sincronizar,
+        reservas_sincronizacion_pendiente=(
+            actualizaciones.reservas_sincronizacion_pendiente
+        ),
     )
 
 
@@ -232,6 +263,16 @@ async def servicio_log_actualizar_estados_reservas(
     bot_logger.info(
         f"Reservas sincronizadas desde estado pendiente: {len(resultado.reservas_por_sincronizar)}"
     )
+    bot_logger.info(
+        f"Reservas vencidas con sincronización pendiente: "
+        f"{len(resultado.reservas_sincronizacion_pendiente)}"
+    )
+    for cambio in resultado.reservas_sincronizacion_pendiente:
+        bot_logger.warning(
+            f"La actualización de Discord para la reserva vencida "
+            f"{cambio.id_reserva} está pendiente; su snapshot queda "
+            "disponible para un futuro reintento."
+        )
 
     for cambio in resultado.reservas_por_expirar + resultado.reservas_vencidas:
         audit_logger.info(
@@ -368,17 +409,16 @@ def servicio_purgar_registros_antiguos(
     bd: BaseDeDatos, dias_tolerancia: int
 ) -> ResultadoLimpiezaRegistros:
     """
-    Ejecuta la tarea de purga de registros antiguos, eliminando fichas y reservas que han sido eliminadas o vencidas por más de 'dias_tolerancia' días.
+    Ejecuta la tarea de purga de fichas eliminadas por más de 'dias_tolerancia' días.
     Parámetros:
     - bd: Instancia de la base de datos
     - dias_tolerancia: Número de días para considerar un registro como antiguo
     Retorna:
-    - Un objeto ResultadoLimpiezaRegistros con listas de fichas y reservas antiguas y un conteo total de registros purgados.
+    - Un objeto ResultadoLimpiezaRegistros con las fichas purgadas.
     """
     bot_logger.info("--Iniciando tarea de purga de registros antiguos--")
     resultado = detectar_registros_antiguos(bd=bd, dias_tolerancia=dias_tolerancia)
     fichas = []
-    reservas = []
 
     for ficha in resultado.fichas_antiguas:
         try:
@@ -390,19 +430,8 @@ def servicio_purgar_registros_antiguos(
                 exc_info=True,
             )
 
-    for reserva in resultado.reservas_antiguas:
-        try:
-            if bd.reservas.eliminar_reserva_definitiva(reserva.id_registro):
-                reservas.append(reserva)
-        except Error:
-            db_logger.error(
-                f"Ocurrió un error al eliminar la reserva con ID {reserva.id_registro}.",
-                exc_info=True,
-            )
-
     return ResultadoLimpiezaRegistros(
         fichas_antiguas=fichas,
-        reservas_antiguas=reservas,
     )
 
 
@@ -416,27 +445,17 @@ async def servicio_log_purgar_registros_antiguos(
     - resultado: Objeto ResultadoLimpiezaRegistros con los registros purgados
     """
     fichas_eliminadas = len(resultado.fichas_antiguas)
-    reservas_eliminadas = len(resultado.reservas_antiguas)
 
     bot_logger.info(f"Fichas eliminadas: {fichas_eliminadas}")
-    bot_logger.info(f"Reservas eliminadas: {reservas_eliminadas}")
 
     for ficha in resultado.fichas_antiguas:
         audit_logger.info(
             f"Ficha purgada: ID {ficha.id_registro}, Nombre '{ficha.nombre}', Fecha estado '{ficha.fecha_estado}'"
         )
 
-    for reserva in resultado.reservas_antiguas:
-        audit_logger.info(
-            f"Reserva purgada: ID {reserva.id_registro}, Nombre '{reserva.nombre}', Fecha estado '{reserva.fecha_estado}'"
-        )
-
-    embed_fichas, embed_reservas = log_purga_registros(registros=resultado)
+    embed_fichas = log_purga_registros(registros=resultado)
     try:
         canal_fichas = await obtener_canal_mensajes(bot=bot, canal_id=ID_LOGS_FICHAS)
-        canal_reservas = await obtener_canal_mensajes(
-            bot=bot, canal_id=ID_LOGS_RESERVAS
-        )
 
         if canal_fichas:
             if resultado.fichas_antiguas:
@@ -450,16 +469,6 @@ async def servicio_log_purgar_registros_antiguos(
                 f"No se encontró el canal de logs de fichas con ID {ID_LOGS_FICHAS}"
             )
 
-        if canal_reservas:
-            if resultado.reservas_antiguas:
-                await canal_reservas.send(
-                    content="Tarea Purga de Registros Antiguos - Reservas Eliminadas.",
-                    embed=embed_reservas,
-                )
-        else:
-            bot_logger.warning(
-                f"No se encontró el canal de logs de reservas con ID {ID_LOGS_RESERVAS}"
-            )
     except HTTPException as e:
         bot_logger.error(
             f"Error al enviar el mensaje de log de purga de registros antiguos: {e}",

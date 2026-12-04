@@ -42,14 +42,15 @@ def iniciar_bd(conn: Connection):
             id_propietario INTEGER NOT NULL REFERENCES usuarios(id_usuario) ON DELETE CASCADE,
             nombre_personaje TEXT NOT NULL,
             nombre_normalizado TEXT NOT NULL,
-            nombre_original_normalizado TEXT NOT NULL UNIQUE,
+            nombre_original_normalizado TEXT NOT NULL,
             id_obra INTEGER NOT NULL REFERENCES obras(id_obra),
             id_hilo INTEGER NOT NULL UNIQUE,
             id_mensaje INTEGER NOT NULL UNIQUE,
             estado TEXT DEFAULT 'activa' CHECK(estado IN ('activa', 'eliminada')),
             fecha_creacion  TEXT DEFAULT CURRENT_TIMESTAMP,
             fecha_estado TEXT DEFAULT CURRENT_TIMESTAMP,
-            sincronizado INTEGER DEFAULT 1 CHECK(sincronizado IN (0, 1, 2, 3))
+            sincronizado INTEGER DEFAULT 1 CHECK(sincronizado IN (0, 1, 2, 3)),
+            UNIQUE (id_obra, nombre_original_normalizado)
             );
             """)
 
@@ -58,20 +59,26 @@ def iniciar_bd(conn: Connection):
         CREATE TABLE IF NOT EXISTS reservas (
             id_reserva INTEGER PRIMARY KEY AUTOINCREMENT,
             id_propietario INTEGER NOT NULL REFERENCES usuarios(id_usuario) ON DELETE CASCADE,
-            nombre_personaje TEXT NOT NULL UNIQUE,
-            nombre_normalizado TEXT NOT NULL UNIQUE,
+            nombre_personaje TEXT NOT NULL,
+            nombre_normalizado TEXT NOT NULL,
             id_obra INTEGER NOT NULL REFERENCES obras(id_obra) ON DELETE CASCADE,
             fecha_reserva TEXT DEFAULT CURRENT_TIMESTAMP,
             fecha_expiracion TEXT NOT NULL,
             fecha_estado TEXT DEFAULT CURRENT_TIMESTAMP,
-            estado TEXT DEFAULT 'activa' CHECK(estado IN ('activa', 'vencida', 'por_expirar', 'cancelada', 'congelada')),
+            estado TEXT DEFAULT 'activa' CHECK(estado IN ('activa', 'por_expirar', 'congelada')),
             enlace_imagen TEXT  NOT NULL,
             id_hilo INTEGER NOT NULL,
             id_mensaje INTEGER UNIQUE,
-            sincronizado INTEGER DEFAULT 1 CHECK(sincronizado IN (0, 1, 2, 3))
+            sincronizado INTEGER DEFAULT 1 CHECK(sincronizado IN (0, 1, 2, 3)),
+            UNIQUE (id_obra, nombre_personaje),
+            UNIQUE (id_obra, nombre_normalizado)
             );
             """)
 
+    # Eliminar reservas terminales heredadas del flujo anterior de borrado lógico.
+    conn.execute(
+        "DELETE FROM reservas WHERE estado IN ('vencida', 'cancelada');"
+    )
     # Índices para búsquedas por nombre normalizado
     conn.execute(
         """CREATE INDEX IF NOT EXISTS idx_fichas_nombre_normalizado ON fichas(nombre_normalizado);"""

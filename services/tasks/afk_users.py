@@ -1,7 +1,8 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from config import ID_SERVER, OkoBot
 from db import BaseDeDatos
+from models.reservation_models import DatosReserva
 from utils.discord_utils import obtener_miembro
 
 
@@ -11,6 +12,10 @@ class UsuarioInactivo:
     nombre: str | None
     fichas: dict[int, str]
     reservas: dict[int, str]
+    datos_reservas: list[DatosReserva] = field(default_factory=list)
+    reservas_sincronizacion_pendiente: list[DatosReserva] = field(
+        default_factory=list
+    )
 
 
 @dataclass

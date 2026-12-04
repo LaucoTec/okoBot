@@ -7,6 +7,7 @@ from discord import (
     Member,
     Message,
     NotFound,
+    Thread,
     User,
     app_commands,
 )
@@ -100,6 +101,40 @@ async def obtener_datos_reserva(bot: OkoBot, id_reserva: int) -> DatosReserva | 
     )
 
 
+async def intentar_sincronizar_mensaje_reserva(
+    bot: OkoBot, reserva: DatosReserva
+) -> bool:
+    if reserva.id_mensaje is None:
+        return False
+
+    try:
+        canal = await obtener_canal_mensajes(bot=bot, canal_id=reserva.id_hilo)
+        if not isinstance(canal, Thread):
+            bot_logger.warning(
+                f"No se encontró un hilo válido con ID {reserva.id_hilo} "
+                f"para actualizar la reserva {reserva.id_reserva}."
+            )
+            return False
+
+        mensaje = await obtener_mensaje(canal=canal, mensaje_id=reserva.id_mensaje)
+        if mensaje is None:
+            bot_logger.warning(
+                f"No se encontró el mensaje {reserva.id_mensaje} de la reserva "
+                f"{reserva.id_reserva}."
+            )
+            return False
+
+        await mensaje.edit(embed=embed_reserva(reserva))
+    except HTTPException:
+        bot_logger.error(
+            f"No se pudo actualizar el mensaje de la reserva {reserva.id_reserva}.",
+            exc_info=True,
+        )
+        return False
+
+    return True
+
+
 def servicio_rerserva_autocompletar_obra(
     bd: BaseDeDatos,
     current: str,
@@ -177,48 +212,49 @@ def servicio_obra_destino_autocompletar(
 
 def servicio_reserva_autocompletar_reserva(
     bd: BaseDeDatos, current: str, autor: int
-) -> list[app_commands.Choice[str]]:
+) -> list[app_commands.Choice[int]]:
     todasReservas = bd.reservas.obtener_reservas_cancelables_por_usuario(
         id_propietario=autor
     )
-    if len(current) < 2:
-        return [
-            app_commands.Choice(
-                name=reserva["nombre_personaje"], value=reserva["nombre_personaje"]
-            )
-            for reserva in todasReservas
-        ]
-    else:
-        resultado = [
+    texto = normalizar_texto(current)
+    if texto:
+        todasReservas = [
             reserva
             for reserva in todasReservas
-            if normalizar_texto(current)
-            in normalizar_texto(reserva["nombre_personaje"])
-        ]
-        return [
-            app_commands.Choice(
-                name=reserva["nombre_personaje"], value=reserva["nombre_personaje"]
+            if texto
+            in normalizar_texto(
+                f"{reserva['nombre_personaje']} {reserva['nombre_obra']}"
             )
-            for reserva in resultado
         ]
+
+    return [
+        app_commands.Choice(
+            name=f"{reserva['nombre_personaje']} | {reserva['nombre_obra']}"[:100],
+            value=reserva["id_reserva"],
+        )
+        for reserva in todasReservas[:25]
+    ]
 
 
 def servicio_reserva_autocompletar_veri(
     bd: BaseDeDatos, current: str
-) -> list[app_commands.Choice[str]]:
+) -> list[app_commands.Choice[int]]:
     reservas = bd.reservas.obtener_reservas_cancelables()
     texto = normalizar_texto(current)
     if texto:
         reservas = [
             reserva
             for reserva in reservas
-            if texto in normalizar_texto(reserva["nombre_personaje"])
+            if texto
+            in normalizar_texto(
+                f"{reserva['nombre_personaje']} {reserva['nombre_obra']}"
+            )
         ]
 
     return [
         app_commands.Choice(
-            name=reserva["nombre_personaje"],
-            value=reserva["nombre_personaje"],
+            name=f"{reserva['nombre_personaje']} | {reserva['nombre_obra']}"[:100],
+            value=reserva["id_reserva"],
         )
         for reserva in reservas[:25]
     ]
@@ -231,12 +267,17 @@ def _obtener_similitudes(
         return None
 
     nombre_propuesto = normalizar_texto(nombre_propuesto)
-    reservas = bd.reservas.obtener_reservas_por_obra(id_obra=obra_asociada)
-    if not reservas:
+    reservas = bd.reservas.obtener_reservas_activas_por_obra(id_obra=obra_asociada)
+    fichas = bd.fichas.obtener_fichas_activas_por_obra(id_obra=obra_asociada)
+    if not reservas and not fichas:
         return None
     candidatos = {
         reserva["nombre_normalizado"]: reserva["id_propietario"] for reserva in reservas
     }
+    for ficha in fichas:
+        candidatos.setdefault(
+            ficha["nombre_original_normalizado"], ficha["id_propietario"]
+        )
 
     coincidencia = process.extract(
         nombre_propuesto,
@@ -303,10 +344,13 @@ async def servicio_reservas_crear(
         return ResultadoServicioCrearReserva(
             estado=EstadoServicioReservaCrear.ERROR_NOT_FOUND, solicitud=None
         )
-    duplicado = bot.bd.reservas.obtener_reservas_por_nombre_normalizado(
-        nombre=nombre_pj
+    duplicado = bot.bd.reservas.obtener_reserva_activa_por_nombre_normalizado(
+        nombre=nombre_pj, id_obra=obra["id_obra"]
     )
-    if duplicado:
+    ficha_duplicada = bot.bd.fichas.obtener_ficha_activa_por_nombre_original(
+        nombre=nombre_pj, id_obra=obra["id_obra"]
+    )
+    if duplicado or ficha_duplicada:
         return ResultadoServicioCrearReserva(
             estado=EstadoServicioReservaCrear.ERROR_REPEATED, solicitud=None
         )
@@ -778,14 +822,14 @@ async def servicio_log_reserva_movida(
 
 
 async def servicio_reservas_eliminar(
-    bot: OkoBot, autor: User | Member, reserva_nombre: str
+    bot: OkoBot, autor: User | Member, id_reserva: int
 ) -> ResultadoServicioEliminarReserva:
 
     reservas = bot.bd.reservas.obtener_reservas_cancelables_por_usuario(
         id_propietario=autor.id
     )
     reserva = next(
-        (opcion for opcion in reservas if opcion["nombre_personaje"] == reserva_nombre),
+        (opcion for opcion in reservas if opcion["id_reserva"] == id_reserva),
         None,
     )
     if reserva is None:
@@ -818,19 +862,18 @@ async def servicio_reservas_eliminar_confirmar(
             reserva=reserva,
         )
 
-    reserva_db = bot.bd.reservas.cancelar_reserva(
+    eliminada = bot.bd.reservas.eliminar_reserva_cancelable(
         id_reserva=reserva.id_reserva,
         id_propietario=id_solicitante,
     )
-    if reserva_db is None:
+    if not eliminada:
         return EjecucionReservaEliminar(
             estado=EstadoEjecucionReservaEliminar.NOT_CANCELLABLE,
             reserva=reserva,
         )
 
     reserva.estado = EstadoReserva.CANCELADA
-    reserva.fecha_estado = timestamp_sqlite_a_cdmx(reserva_db["fecha_estado"]).date()
-    reserva.id_mensaje = reserva_db["id_mensaje"]
+    reserva.fecha_estado = obtener_fecha_cdmx().date()
     nombre_actor = (
         autor_accion.display_name if autor_accion is not None else reserva.autor_nombre
     )
@@ -848,57 +891,7 @@ async def servicio_reservas_eliminar_confirmar(
             reserva=reserva,
         )
 
-    try:
-        canal = await obtener_canal_mensajes(bot=bot, canal_id=reserva.id_hilo)
-        if canal is None:
-            bot_logger.warning(
-                f"No se encontró el canal {reserva.id_hilo} para actualizar la reserva {reserva.id_reserva}."
-            )
-            return EjecucionReservaEliminar(
-                estado=EstadoEjecucionReservaEliminar.CANCELLED_PENDING_SYNC,
-                reserva=reserva,
-            )
-
-        mensaje = await obtener_mensaje(canal=canal, mensaje_id=reserva.id_mensaje)
-        if mensaje is None:
-            bot_logger.warning(
-                f"No se encontró el mensaje {reserva.id_mensaje} de la reserva {reserva.id_reserva}."
-            )
-            return EjecucionReservaEliminar(
-                estado=EstadoEjecucionReservaEliminar.CANCELLED_PENDING_SYNC,
-                reserva=reserva,
-            )
-
-        await mensaje.edit(embed=embed_reserva(reserva=reserva))
-    except HTTPException:
-        bot_logger.error(
-            f"No se pudo actualizar el mensaje de la reserva {reserva.id_reserva}; la cancelación queda pendiente de sincronización.",
-            exc_info=True,
-        )
-        return EjecucionReservaEliminar(
-            estado=EstadoEjecucionReservaEliminar.CANCELLED_PENDING_SYNC,
-            reserva=reserva,
-        )
-
-    try:
-        sincronizada = bot.bd.reservas.actualizar_sincronizacion_reserva(
-            id_reserva=reserva.id_reserva,
-            nuevo_estado=SincronizacionReserva.SINCRONIZADO,
-        )
-    except Error:
-        bot_logger.error(
-            f"El mensaje de la reserva {reserva.id_reserva} se actualizó, pero no se pudo guardar su sincronización.",
-            exc_info=True,
-        )
-        return EjecucionReservaEliminar(
-            estado=EstadoEjecucionReservaEliminar.CANCELLED_PENDING_SYNC,
-            reserva=reserva,
-        )
-
-    if not sincronizada:
-        bot_logger.error(
-            f"El mensaje de la reserva {reserva.id_reserva} se actualizó, pero no se encontró el registro para marcarlo sincronizado."
-        )
+    if not await intentar_sincronizar_mensaje_reserva(bot=bot, reserva=reserva):
         return EjecucionReservaEliminar(
             estado=EstadoEjecucionReservaEliminar.CANCELLED_PENDING_SYNC,
             reserva=reserva,
@@ -911,10 +904,10 @@ async def servicio_reservas_eliminar_confirmar(
 
 
 async def servicio_reservas_eliminar_veri(
-    bot: OkoBot, autor: User | Member, reserva_nombre: str, motivo: str
+    bot: OkoBot, autor: User | Member, id_reserva: int, motivo: str
 ) -> EjecucionReservaEliminar | None:
-    reserva_db = bot.bd.reservas.obtener_reserva_cancelable_por_nombre(
-        nombre=reserva_nombre
+    reserva_db = bot.bd.reservas.obtener_reserva_cancelable_por_id(
+        id_reserva=id_reserva
     )
     if reserva_db is None:
         return None
@@ -940,6 +933,7 @@ async def servicio_log_reserva_eliminada(
     reserva: DatosReserva,
     autor: User | Member | None = None,
     sincronizacion_reintentada: bool = False,
+    sincronizacion_pendiente: bool = False,
 ) -> None:
     try:
         canal = await obtener_canal_mensajes(bot=bot, canal_id=ID_LOGS_RESERVAS)
@@ -953,12 +947,17 @@ async def servicio_log_reserva_eliminada(
             content=(
                 "Sincronización de cancelación completada."
                 if sincronizacion_reintentada
-                else "Reserva cancelada."
+                else (
+                    "Reserva cancelada; sincronización pendiente."
+                    if sincronizacion_pendiente
+                    else "Reserva cancelada."
+                )
             ),
             embed=embed_reserva_eliminar_log(
                 reserva=reserva,
                 autor=autor,
                 sincronizacion_reintentada=sincronizacion_reintentada,
+                sincronizacion_pendiente=sincronizacion_pendiente,
             ),
         )
     except HTTPException:
@@ -1054,7 +1053,7 @@ async def servicio_reservas_listar(
 
 
 async def servicio_reservas_renovar(
-    bot: OkoBot, autor: User | Member, reserva_nombre: str
+    bot: OkoBot, autor: User | Member, id_reserva: int
 ) -> EjecucionReservaRenovar:
     reservas = bot.bd.reservas.obtener_reservas_cancelables_por_usuario(
         id_propietario=autor.id
@@ -1063,7 +1062,7 @@ async def servicio_reservas_renovar(
         (
             reserva
             for reserva in reservas
-            if reserva["nombre_personaje"] == reserva_nombre
+            if reserva["id_reserva"] == id_reserva
         ),
         None,
     )
