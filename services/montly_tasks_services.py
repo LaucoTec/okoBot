@@ -17,6 +17,11 @@ from embeds.monthly_task_embeds import (
     log_purga_usuarios_ausentes,
 )
 from logs.loggers import audit_logger, bot_logger, db_logger
+from models.reservation_models import EstadoReserva
+from services.reservation_services import (
+    intentar_sincronizar_mensaje_reserva,
+    obtener_datos_reserva,
+)
 from services.tasks.afk_users import (
     ResultadoUsuariosInactivos,
     obtener_usuarios_inactivos,
@@ -27,6 +32,7 @@ from services.tasks.left_users_task import (
     obtener_usuarios_ausentes,
 )
 from utils.discord_utils import crear_hilo, obtener_canal_mensajes
+from utils.time_utils import obtener_fecha_cdmx
 
 
 async def servicio_enviar_aviso_pre_mensual(bot: OkoBot):
@@ -134,6 +140,24 @@ async def servicio_desactivar_usuarios_inactivos(
         )
 
     for usuario in resultado.usuarios:
+        usuario.datos_reservas = []
+        for id_reserva in usuario.reservas:
+            reserva = await obtener_datos_reserva(bot=bot, id_reserva=id_reserva)
+            if reserva is None:
+                bot_logger.error(
+                    f"No se pudieron recuperar los datos de la reserva "
+                    f"{id_reserva}; no se desactivará al usuario "
+                    f"{usuario.id} para evitar borrar datos sin sincronizar."
+                )
+                break
+
+            reserva.estado = EstadoReserva.VENCIDA
+            reserva.fecha_estado = obtener_fecha_cdmx().date()
+            usuario.datos_reservas.append(reserva)
+
+        if len(usuario.datos_reservas) != len(usuario.reservas):
+            continue
+
         embed = advertencia_usuario_inactivo(usuario)
 
         try:
@@ -173,15 +197,17 @@ async def servicio_desactivar_usuarios_inactivos(
                             f"No se pudo actualizar el estado de la ficha con ID {id_ficha}."
                         )
 
-                for id_reserva in usuario.reservas:
-                    reserva = bot.bd.reservas.actualizar_estado_reserva(
-                        id_reserva=id_reserva,
-                        nuevo_estado="vencida",
+                reservas_eliminadas = (
+                    bot.bd.reservas.eliminar_reservas_activas_por_usuario(
+                        id_propietario=usuario.id
                     )
-                    if not reserva:
-                        raise Error(
-                            f"No se pudo actualizar el estado de la reserva con ID {id_reserva}."
-                        )
+                )
+                if reservas_eliminadas != len(usuario.reservas):
+                    raise Error(
+                        f"Se esperaban eliminar {len(usuario.reservas)} reservas "
+                        f"del usuario {usuario.id}, pero se eliminaron "
+                        f"{reservas_eliminadas}."
+                    )
         except Error as error:
             db_logger.error(
                 f"No se pudieron actualizar los registros del usuario "
@@ -200,6 +226,13 @@ async def servicio_desactivar_usuarios_inactivos(
                 )
         else:
             exitos.append(usuario)
+            for reserva in usuario.datos_reservas:
+                if reserva.id_mensaje is None:
+                    continue
+                if not await intentar_sincronizar_mensaje_reserva(
+                    bot=bot, reserva=reserva
+                ):
+                    usuario.reservas_sincronizacion_pendiente.append(reserva)
 
     return ResultadoUsuariosInactivos(usuarios=exitos)
 
@@ -237,8 +270,15 @@ async def servicio_log_desactivar_usuarios_inactivos(
             if usuario.reservas:
                 for id_reserva, nombre in usuario.reservas.items():
                     audit_logger.info(
-                        f"Reserva desactivada por inactividad: ID {id_reserva}, Nombre: {nombre}"
+                        f"Reserva vencida por inactividad: ID {id_reserva}, "
+                        f"Nombre: {nombre}, Estado: {EstadoReserva.VENCIDA.value}"
                     )
+            for reserva in usuario.reservas_sincronizacion_pendiente:
+                bot_logger.warning(
+                    f"La actualización de Discord para la reserva vencida "
+                    f"{reserva.id_reserva} está pendiente; su snapshot queda "
+                    "disponible para un futuro reintento."
+                )
         embed_usuario, embed_fichas, embed_reservas = log_desactivar_usuario_inactivo(
             resultado
         )

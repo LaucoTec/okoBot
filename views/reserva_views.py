@@ -100,9 +100,15 @@ class ReservaEliminarConfirmarBoton(discord.ui.Button):
         )
 
         view.apagar_botones()
-        if resultado.estado is EstadoEjecucionReservaEliminar.CANCELLED_AND_SYNCED:
+        if resultado.estado is not EstadoEjecucionReservaEliminar.NOT_CANCELLABLE:
             await servicio_log_reserva_eliminada(
-                bot=view.bot, reserva=resultado.reserva, autor=interacttion.user
+                bot=view.bot,
+                reserva=resultado.reserva,
+                autor=interacttion.user,
+                sincronizacion_pendiente=(
+                    resultado.estado
+                    is EstadoEjecucionReservaEliminar.CANCELLED_PENDING_SYNC
+                ),
             )
         await interacttion.edit_original_response(
             embed=embed_reserva_eliminar_resultado(resultado), view=None

@@ -21,6 +21,10 @@ from services.montly_tasks_services import (
     servicio_log_purgar_usuarios_ausentes,
     servicio_purgar_usuarios_ausentes,
 )
+from services.tasks.retry_sync_task import (
+    MANEJADORES_SYNC_DISCORD,
+    procesar_tareas_sync_discord,
+)
 from utils.time_utils import generar_hora_cdmx, obtener_fecha_cdmx
 
 # Medianoche hora CDMX
@@ -43,11 +47,13 @@ class TareasCog(commands.Cog):
         self.tareas_diarias.start()
         self.tareas_mensuales.start()
         self.aviso_pre_mensual.start()
+        self.tareas_reintentos_sync.start()
 
     async def cog_unload(self):
         self.tareas_diarias.cancel()
         self.tareas_mensuales.cancel()
         self.aviso_pre_mensual.cancel()
+        self.tareas_reintentos_sync.cancel()
 
     async def tarea_integridad_ids(self):
 
@@ -95,6 +101,17 @@ class TareasCog(commands.Cog):
 
         resultado = await servicio_desactivar_usuarios_inactivos(self.bot)
         await servicio_log_desactivar_usuarios_inactivos(self.bot, resultado)
+
+    @tasks.loop(seconds=30)
+    async def tareas_reintentos_sync(self):
+        await procesar_tareas_sync_discord(
+            bot=self.bot,
+            manejadores=MANEJADORES_SYNC_DISCORD,
+        )
+
+    @tareas_reintentos_sync.before_loop
+    async def antes_de_reintentar_sync(self):
+        await self.bot.wait_until_ready()
 
     # Se ejecuta diariamente a las 00:01 hora CDMX
     @tasks.loop(time=diarias)
@@ -162,6 +179,19 @@ class TareasCog(commands.Cog):
         else:
             bot_logger.error(
                 "Error inesperado en el loop de tareas mensuales.",
+                exc_info=(type(error), error, error.__traceback__),
+            )
+
+    @tareas_reintentos_sync.error
+    async def tareas_reintentos_sync_error(self, error: BaseException):
+        if isinstance(error, Error):
+            db_logger.error(
+                "Error de base de datos en el loop de reintentos de sincronización.",
+                exc_info=(type(error), error, error.__traceback__),
+            )
+        else:
+            bot_logger.error(
+                "Error inesperado en el loop de reintentos de sincronización.",
                 exc_info=(type(error), error, error.__traceback__),
             )
 

@@ -410,26 +410,34 @@ def embed_reserva_eliminar_log(
     reserva: DatosReserva,
     autor: User | Member | None = None,
     sincronizacion_reintentada: bool = False,
+    sincronizacion_pendiente: bool = False,
 ) -> Embed:
-    if reserva.estado is not EstadoReserva.CANCELADA or reserva.id_mensaje is None:
-        raise ValueError("El log requiere una reserva cancelada y sincronizada.")
+    if reserva.estado is not EstadoReserva.CANCELADA:
+        raise ValueError("El log requiere una reserva cancelada.")
 
+    mensaje = str(reserva.id_mensaje) if reserva.id_mensaje is not None else "No asociado"
     descripcion = (
         f"- **Personaje:** {reserva.nombre_personaje}\n"
         f"- **Obra:** {reserva.nombre_obra}\n"
         f"- **Propietario:** <@{reserva.id_propietario}> (ID {reserva.id_propietario})\n"
         f"- **Canal:** <#{reserva.id_hilo}>\n"
-        f"- **Mensaje:** {reserva.id_mensaje}\n"
+        f"- **Mensaje:** {mensaje}\n"
         f"- **Cancelada el:** {fecha_a_str(reserva.fecha_estado)}"
     )
     if sincronizacion_reintentada:
         descripcion += "\n- **Sincronización:** Completada tras reintento automático"
+    elif sincronizacion_pendiente:
+        descripcion += "\n- **Sincronización:** Pendiente de actualización del mensaje"
     return generico_log(
         accion=AccionesLogs.EDIT,
         titulo=(
             "Sincronización de cancelación completada"
             if sincronizacion_reintentada
-            else "Reserva cancelada"
+            else (
+                "Reserva cancelada; sincronización pendiente"
+                if sincronizacion_pendiente
+                else "Reserva cancelada"
+            )
         ),
         descripcion=descripcion,
         autor=autor,

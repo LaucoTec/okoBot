@@ -42,14 +42,15 @@ def iniciar_bd(conn: Connection):
             id_propietario INTEGER NOT NULL REFERENCES usuarios(id_usuario) ON DELETE CASCADE,
             nombre_personaje TEXT NOT NULL,
             nombre_normalizado TEXT NOT NULL,
-            nombre_original_normalizado TEXT NOT NULL UNIQUE,
+            nombre_original_normalizado TEXT NOT NULL,
             id_obra INTEGER NOT NULL REFERENCES obras(id_obra),
             id_hilo INTEGER NOT NULL UNIQUE,
             id_mensaje INTEGER NOT NULL UNIQUE,
             estado TEXT DEFAULT 'activa' CHECK(estado IN ('activa', 'eliminada')),
             fecha_creacion  TEXT DEFAULT CURRENT_TIMESTAMP,
             fecha_estado TEXT DEFAULT CURRENT_TIMESTAMP,
-            sincronizado INTEGER DEFAULT 1 CHECK(sincronizado IN (0, 1, 2, 3))
+            sincronizado INTEGER DEFAULT 1 CHECK(sincronizado IN (0, 1, 2, 3)),
+            UNIQUE (id_obra, nombre_original_normalizado)
             );
             """)
 
@@ -58,19 +59,47 @@ def iniciar_bd(conn: Connection):
         CREATE TABLE IF NOT EXISTS reservas (
             id_reserva INTEGER PRIMARY KEY AUTOINCREMENT,
             id_propietario INTEGER NOT NULL REFERENCES usuarios(id_usuario) ON DELETE CASCADE,
-            nombre_personaje TEXT NOT NULL UNIQUE,
-            nombre_normalizado TEXT NOT NULL UNIQUE,
+            nombre_personaje TEXT NOT NULL,
+            nombre_normalizado TEXT NOT NULL,
             id_obra INTEGER NOT NULL REFERENCES obras(id_obra) ON DELETE CASCADE,
             fecha_reserva TEXT DEFAULT CURRENT_TIMESTAMP,
             fecha_expiracion TEXT NOT NULL,
             fecha_estado TEXT DEFAULT CURRENT_TIMESTAMP,
-            estado TEXT DEFAULT 'activa' CHECK(estado IN ('activa', 'vencida', 'por_expirar', 'cancelada', 'congelada')),
+            estado TEXT DEFAULT 'activa' CHECK(estado IN ('activa', 'por_expirar', 'congelada')),
             enlace_imagen TEXT  NOT NULL,
             id_hilo INTEGER NOT NULL,
             id_mensaje INTEGER UNIQUE,
-            sincronizado INTEGER DEFAULT 1 CHECK(sincronizado IN (0, 1, 2, 3))
+            sincronizado INTEGER DEFAULT 1 CHECK(sincronizado IN (0, 1, 2, 3)),
+            UNIQUE (id_obra, nombre_personaje),
+            UNIQUE (id_obra, nombre_normalizado)
             );
             """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS tareas_sync_discord (
+            id_tarea INTEGER PRIMARY KEY AUTOINCREMENT,
+            accion TEXT NOT NULL CHECK(length(trim(accion)) > 0),
+            payload_json TEXT NOT NULL,
+            estado TEXT NOT NULL DEFAULT 'pendiente'
+                CHECK(estado IN (
+                    'pendiente',
+                    'procesando',
+                    'bloqueada',
+                    'requiere_reconciliacion',
+                    'completada'
+                )),
+            intentos INTEGER NOT NULL DEFAULT 0 CHECK(intentos >= 0),
+            siguiente_intento REAL NOT NULL,
+            lease_hasta REAL,
+            clave_deduplicacion TEXT UNIQUE,
+            ultimo_error_tipo TEXT,
+            ultimo_codigo_http INTEGER,
+            ultimo_error TEXT,
+            fecha_creacion REAL NOT NULL,
+            fecha_actualizacion REAL NOT NULL,
+            fecha_completada REAL
+        );
+        """)
 
     # Índices para búsquedas por nombre normalizado
     conn.execute(
@@ -117,6 +146,13 @@ def iniciar_bd(conn: Connection):
 
     conn.execute(
         """CREATE INDEX IF NOT EXISTS idx_reservas_estado_fecha ON reservas(estado, fecha_estado);"""
+    )
+
+    conn.execute(
+        """CREATE INDEX IF NOT EXISTS idx_tareas_sync_discord_pendientes ON tareas_sync_discord(estado, siguiente_intento);"""
+    )
+    conn.execute(
+        """CREATE INDEX IF NOT EXISTS idx_tareas_sync_discord_lease ON tareas_sync_discord(estado, lease_hasta);"""
     )
 
     conn.execute(

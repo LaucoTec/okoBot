@@ -52,7 +52,7 @@ async def autocompletar_obra(
 
 async def autocompletar_reserva(
     interaction: discord.Interaction[OkoBot], current: str
-) -> list[app_commands.Choice[str]]:
+) -> list[app_commands.Choice[int]]:
     bd = interaction.client.bd
     return servicio_reserva_autocompletar_reserva(
         bd=bd, current=current, autor=interaction.user.id
@@ -62,7 +62,7 @@ async def autocompletar_reserva(
 @app_commands.checks.has_role(ID_VERIFICADOR)
 async def autocompletar_reserva_veri(
     interaction: discord.Interaction[OkoBot], current: str
-) -> list[app_commands.Choice[str]]:
+) -> list[app_commands.Choice[int]]:
     return servicio_reserva_autocompletar_veri(
         bd=interaction.client.bd, current=current
     )
@@ -149,11 +149,11 @@ class ReservaCog(commands.Cog):
     @app_commands.autocomplete(reserva=autocompletar_reserva)
     @app_commands.checks.cooldown(1, 60.0, key=lambda i: i.user.id)
     async def eliminar_reserva(
-        self, interaction: discord.Interaction[OkoBot], reserva: str
+        self, interaction: discord.Interaction[OkoBot], reserva: int
     ):
         await interaction.response.defer(ephemeral=True)
         resultado = await servicio_reservas_eliminar(
-            bot=interaction.client, autor=interaction.user, reserva_nombre=reserva
+            bot=interaction.client, autor=interaction.user, id_reserva=reserva
         )
         embed = embed_reserva_eliminar(resultado=resultado)
         if resultado.reserva:
@@ -184,14 +184,14 @@ class ReservaCog(commands.Cog):
     async def eliminar_reserva_veri(
         self,
         interaction: discord.Interaction[OkoBot],
-        reserva: str,
+        reserva: int,
         motivo: app_commands.Range[str, 1, 1000],
     ):
         await interaction.response.defer(ephemeral=True)
         resultado = await servicio_reservas_eliminar_veri(
             bot=interaction.client,
             autor=interaction.user,
-            reserva_nombre=reserva,
+            id_reserva=reserva,
             motivo=motivo,
         )
         if (
@@ -275,13 +275,13 @@ class ReservaCog(commands.Cog):
         1, 3 * 24 * 60 * 60, key=lambda interaction: interaction.user.id
     )
     async def renovar_reserva(
-        self, interaction: discord.Interaction[OkoBot], reserva: str
+        self, interaction: discord.Interaction[OkoBot], reserva: int
     ):
         await interaction.response.defer(ephemeral=True)
         resultado = await servicio_reservas_renovar(
             bot=interaction.client,
             autor=interaction.user,
-            reserva_nombre=reserva,
+            id_reserva=reserva,
         )
         if resultado.reserva is not None:
             await servicio_log_reserva_renovada(

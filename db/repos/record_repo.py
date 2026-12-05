@@ -18,12 +18,21 @@ class RepoFichas(AsistenteDeConsultas):
         nombre_normalizado = normalizar_texto(nombre_personaje)
         cursor = self.ejecutar(
             """
-            INSERT INTO fichas (id_propietario, nombre_personaje, nombre_normalizado, id_obra, id_hilo, id_mensaje) 
-            VALUES (?, ?, ?, ?, ?, ?);
+            INSERT INTO fichas (
+                id_propietario,
+                nombre_personaje,
+                nombre_normalizado,
+                nombre_original_normalizado,
+                id_obra,
+                id_hilo,
+                id_mensaje
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?);
         """,
             (
                 id_propietario,
                 nombre_personaje,
+                nombre_normalizado,
                 nombre_normalizado,
                 id_obra,
                 id_hilo,
@@ -55,15 +64,42 @@ class RepoFichas(AsistenteDeConsultas):
         """)
 
     def obtener_ficha_por_nombre_normalizado(
-        self, nombre_normalizado: str
+        self, nombre_normalizado: str, id_obra: int
     ) -> sql.Row | None:
-        """Obtiene una ficha de personaje por su nombre normalizado."""
+        """Obtiene una ficha por nombre normalizado dentro de una obra."""
 
         return self.consulta_uno(
             """
-            SELECT * FROM fichas WHERE nombre_normalizado = ?;
+            SELECT * FROM fichas
+            WHERE nombre_normalizado = ? AND id_obra = ?;
         """,
-            (nombre_normalizado,),
+            (nombre_normalizado, id_obra),
+        )
+
+    def obtener_ficha_activa_por_nombre_original(
+        self, nombre: str, id_obra: int
+    ) -> sql.Row | None:
+        """Obtiene una ficha activa por nombre original y obra."""
+
+        nombre_original_normalizado = normalizar_texto(nombre)
+        return self.consulta_uno(
+            """
+            SELECT * FROM fichas
+            WHERE nombre_original_normalizado = ? AND id_obra = ? AND estado = 'activa';
+            """,
+            (nombre_original_normalizado, id_obra),
+        )
+
+    def obtener_fichas_activas_por_obra(self, id_obra: int) -> list[sql.Row]:
+        """Obtiene las fichas activas de una obra."""
+
+        return self.consulta_todos(
+            """
+            SELECT * FROM fichas
+            WHERE id_obra = ? AND estado = 'activa'
+            ORDER BY fecha_creacion DESC;
+            """,
+            (id_obra,),
         )
 
     # TODO: Revisar si es necesaria esta función

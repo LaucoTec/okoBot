@@ -64,15 +64,19 @@ class RepoReservas(AsistenteDeConsultas):
             SELECT * FROM reservas;
         """)
 
-    def obtener_reserva_por_nombre_normalizado(self, nombre: str) -> sql.Row | None:
-        """Obtiene una reserva por su nombre normalizado. Devuelve la reserva más reciente si hay varias con el mismo nombre."""
+    def obtener_reserva_por_nombre_normalizado(
+        self, nombre: str, id_obra: int
+    ) -> sql.Row | None:
+        """Obtiene una reserva por nombre normalizado dentro de una obra."""
 
         nombre_normalizado = normalizar_texto(nombre)
         return self.consulta_uno(
             """
-            SELECT * FROM reservas WHERE nombre_normalizado = ? ORDER BY fecha_reserva DESC;
+            SELECT * FROM reservas
+            WHERE nombre_normalizado = ? AND id_obra = ?
+            ORDER BY fecha_reserva DESC;
         """,
-            (nombre_normalizado,),
+            (nombre_normalizado, id_obra),
         )
 
     # TODO: Verifica si esta función es necesaria
@@ -119,9 +123,11 @@ class RepoReservas(AsistenteDeConsultas):
 
         return self.consulta_todos(
             """
-            SELECT * FROM reservas
-            WHERE id_propietario = ? AND estado IN (?, ?)
-            ORDER BY fecha_reserva DESC;
+            SELECT reservas.*, obras.nombre_obra
+            FROM reservas
+            JOIN obras ON obras.id_obra = reservas.id_obra
+            WHERE reservas.id_propietario = ? AND reservas.estado IN (?, ?)
+            ORDER BY reservas.fecha_reserva DESC;
             """,
             (
                 id_propietario,
@@ -135,27 +141,70 @@ class RepoReservas(AsistenteDeConsultas):
 
         return self.consulta_todos(
             """
-            SELECT * FROM reservas
-            WHERE estado IN (?, ?)
-            ORDER BY fecha_reserva DESC;
+            SELECT reservas.*, obras.nombre_obra
+            FROM reservas
+            JOIN obras ON obras.id_obra = reservas.id_obra
+            WHERE reservas.estado IN (?, ?)
+            ORDER BY reservas.fecha_reserva DESC;
             """,
             (EstadoReserva.ACTIVA.value, EstadoReserva.POR_EXPIRAR.value),
         )
 
-    def obtener_reserva_cancelable_por_nombre(self, nombre: str) -> sql.Row | None:
-        """Obtiene una reserva cancelable por su nombre normalizado."""
+    def obtener_reserva_cancelable_por_nombre(
+        self, nombre: str, id_obra: int
+    ) -> sql.Row | None:
+        """Obtiene una reserva cancelable por nombre dentro de una obra."""
 
         return self.consulta_uno(
             """
             SELECT * FROM reservas
-            WHERE nombre_normalizado = ? AND estado IN (?, ?)
+            WHERE nombre_normalizado = ? AND id_obra = ? AND estado IN (?, ?)
             ORDER BY fecha_reserva DESC
             LIMIT 1;
             """,
             (
                 normalizar_texto(nombre),
+                id_obra,
                 EstadoReserva.ACTIVA.value,
                 EstadoReserva.POR_EXPIRAR.value,
+            ),
+        )
+
+    def obtener_reserva_cancelable_por_id(
+        self, id_reserva: int
+    ) -> sql.Row | None:
+        """Obtiene una reserva cancelable por ID."""
+
+        return self.consulta_uno(
+            """
+            SELECT * FROM reservas
+            WHERE id_reserva = ? AND estado IN (?, ?);
+            """,
+            (
+                id_reserva,
+                EstadoReserva.ACTIVA.value,
+                EstadoReserva.POR_EXPIRAR.value,
+            ),
+        )
+
+    def obtener_reserva_activa_por_nombre_normalizado(
+        self, nombre: str, id_obra: int
+    ) -> sql.Row | None:
+        """Obtiene una reserva activa, por expirar o congelada por nombre y obra."""
+
+        return self.consulta_uno(
+            """
+            SELECT * FROM reservas
+            WHERE nombre_normalizado = ? AND id_obra = ? AND estado IN (?, ?, ?)
+            ORDER BY fecha_reserva DESC
+            LIMIT 1;
+            """,
+            (
+                normalizar_texto(nombre),
+                id_obra,
+                EstadoReserva.ACTIVA.value,
+                EstadoReserva.POR_EXPIRAR.value,
+                EstadoReserva.CONGELADA.value,
             ),
         )
 
@@ -169,6 +218,23 @@ class RepoReservas(AsistenteDeConsultas):
             (id_obra,),
         )
 
+    def obtener_reservas_activas_por_obra(self, id_obra: int) -> list[sql.Row]:
+        """Obtiene las reservas activas, por expirar o congeladas de una obra."""
+
+        return self.consulta_todos(
+            """
+            SELECT * FROM reservas
+            WHERE id_obra = ? AND estado IN (?, ?, ?)
+            ORDER BY fecha_reserva DESC;
+            """,
+            (
+                id_obra,
+                EstadoReserva.ACTIVA.value,
+                EstadoReserva.POR_EXPIRAR.value,
+                EstadoReserva.CONGELADA.value,
+            ),
+        )
+
     def obtener_reservas_activas_por_usuario(
         self, id_propietario: int
     ) -> list[sql.Row]:
@@ -177,13 +243,14 @@ class RepoReservas(AsistenteDeConsultas):
         return self.consulta_todos(
             """
             SELECT * FROM reservas
-            WHERE id_propietario = ? AND estado IN (?, ?)
+            WHERE id_propietario = ? AND estado IN (?, ?, ?)
             ORDER BY fecha_reserva DESC;
         """,
             (
                 id_propietario,
                 EstadoReserva.ACTIVA.value,
                 EstadoReserva.POR_EXPIRAR.value,
+                EstadoReserva.CONGELADA.value,
             ),
         )
 
@@ -210,23 +277,6 @@ class RepoReservas(AsistenteDeConsultas):
             SELECT * FROM reservas WHERE nombre_normalizado = ? AND id_obra = ? ORDER BY fecha_reserva DESC;
         """,
             (nombre_normalizado, id_obra),
-        )
-
-    def obtener_reservas_vencidas_antiguas(self, dias: int) -> list[sql.Row]:
-        """Obtiene reservas vencidas o canceladas cuya fecha de estado superó la tolerancia."""
-
-        return self.consulta_todos(
-            """
-            SELECT * FROM reservas
-            WHERE estado IN (?, ?)
-                AND fecha_estado <= DATETIME('now', ?)
-            ORDER BY fecha_estado ASC;
-        """,
-            (
-                EstadoReserva.VENCIDA.value,
-                EstadoReserva.CANCELADA.value,
-                f"-{dias} days",
-            ),
         )
 
     def obtener_reservas_pendientes(self) -> list[sql.Row]:
@@ -285,6 +335,10 @@ class RepoReservas(AsistenteDeConsultas):
             raise ValueError(
                 f"El estado debe ser uno de: {estados_validos}."
             ) from exc
+        if estado is not EstadoReserva.POR_EXPIRAR:
+            raise ValueError(
+                "Las reservas vencidas o canceladas se eliminan en lugar de persistir su estado."
+            )
 
         cursor = self.ejecutar(
             """
@@ -308,37 +362,70 @@ class RepoReservas(AsistenteDeConsultas):
 
         return cursor.rowcount > 0
 
-    def cancelar_reserva(
+    def eliminar_reserva_cancelable(
         self, id_reserva: int, id_propietario: int
-    ) -> sql.Row | None:
-        """Cancela una reserva elegible del propietario y la marca pendiente de sincronización."""
+    ) -> bool:
+        """Elimina una reserva cancelable del propietario."""
 
         cursor = self.ejecutar(
             """
-            UPDATE reservas
-            SET estado = ?, fecha_estado = CURRENT_TIMESTAMP,
-                sincronizado = CASE
-                    WHEN id_mensaje IS NULL THEN ?
-                    ELSE ?
-                END
+            DELETE FROM reservas
             WHERE id_reserva = ?
                 AND id_propietario = ?
                 AND estado IN (?, ?);
             """,
             (
-                EstadoReserva.CANCELADA.value,
-                SincronizacionReserva.SIN_ID_MENSAJE,
-                SincronizacionReserva.DESINCRONIZADO,
                 id_reserva,
                 id_propietario,
                 EstadoReserva.ACTIVA.value,
                 EstadoReserva.POR_EXPIRAR.value,
             ),
         )
-        if cursor.rowcount == 0:
-            return None
 
-        return self.obtener_reserva_por_id(id_reserva=id_reserva)
+        return cursor.rowcount > 0
+
+    def eliminar_reserva_vencida_si_sigue_igual(
+        self,
+        id_reserva: int,
+        estado_actual: EstadoReserva,
+        fecha_expiracion: str,
+    ) -> bool:
+        """Elimina una reserva vencida sólo si no cambió desde su detección."""
+
+        cursor = self.ejecutar(
+            """
+            DELETE FROM reservas
+            WHERE id_reserva = ?
+                AND estado = ?
+                AND estado IN (?, ?)
+                AND fecha_expiracion = ?;
+            """,
+            (
+                id_reserva,
+                estado_actual.value,
+                EstadoReserva.ACTIVA.value,
+                EstadoReserva.POR_EXPIRAR.value,
+                fecha_expiracion,
+            ),
+        )
+        return cursor.rowcount > 0
+
+    def eliminar_reservas_activas_por_usuario(self, id_propietario: int) -> int:
+        """Elimina las reservas activas del usuario durante su desactivación."""
+
+        cursor = self.ejecutar(
+            """
+            DELETE FROM reservas
+            WHERE id_propietario = ? AND estado IN (?, ?, ?);
+            """,
+            (
+                id_propietario,
+                EstadoReserva.ACTIVA.value,
+                EstadoReserva.POR_EXPIRAR.value,
+                EstadoReserva.CONGELADA.value,
+            ),
+        )
+        return cursor.rowcount
 
     def actualizar_obra_e_hilo(
         self,
@@ -490,20 +577,6 @@ class RepoReservas(AsistenteDeConsultas):
             ),
         )
         return cursor.rowcount > 0
-
-    # TODO: Refactorizar servicio para eliminar esta función
-    def marcarReservasVencidasPorUsuario(self, id_usuario: int) -> int:
-        """Marca todas las reservas activas de un usuario como vencidas. Devuelve el número de reservas actualizadas."""
-
-        cursor = self.ejecutar(
-            """
-            UPDATE reservas SET estado = 'vencida', fecha_estado = CURRENT_TIMESTAMP
-            WHERE id_propietario = ? AND estado = 'activa'
-        """,
-            (id_usuario,),
-        )
-
-        return cursor.rowcount
 
     def eliminar_reserva_definitiva(self, id_reserva: int) -> bool:
         """Elimina una reserva de la base de datos. Devuelve True si se eliminó una reserva."""

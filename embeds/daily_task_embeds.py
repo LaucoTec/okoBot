@@ -111,9 +111,8 @@ def log_sincronizacion_obras(
 
 def log_purga_registros(
     registros: ResultadoLimpiezaRegistros,
-) -> tuple[Embed, Embed]:
+) -> Embed:
     fichas_eliminadas = len(registros.fichas_antiguas)
-    reservas_eliminadas = len(registros.reservas_antiguas)
 
     embed_fichas = generico_log(
         accion=AccionesLogs.DELETE,
@@ -126,15 +125,4 @@ def log_purga_registros(
         id_operacion="N/A",
     )
 
-    embed_reservas = generico_log(
-        accion=AccionesLogs.DELETE,
-        titulo=f"Se eliminaron {reservas_eliminadas} reservas antiguas.",
-        descripcion="".join(
-            f"- **Reserva**: ID - {registro.id_registro}, Nombre - {registro.nombre}, Fecha estado - {registro.fecha_estado}\n"
-            for registro in registros.reservas_antiguas
-        ),
-        autor=None,
-        id_operacion="N/A",
-    )
-
-    return embed_fichas, embed_reservas
+    return embed_fichas
