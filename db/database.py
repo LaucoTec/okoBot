@@ -4,7 +4,14 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from db.queries import en_transaccion_var
-from db.repos import RepoAliasObras, RepoFichas, RepoObras, RepoReservas, RepoUsuarios
+from db.repos import (
+    RepoAliasObras,
+    RepoFichas,
+    RepoObras,
+    RepoReservas,
+    RepoTareasSyncDiscord,
+    RepoUsuarios,
+)
 from db.schema import iniciar_bd
 
 
@@ -45,6 +52,7 @@ class BaseDeDatos:
         self.aliasObras = RepoAliasObras(self.conexion)
         self.fichas = RepoFichas(self.conexion)
         self.reservas = RepoReservas(self.conexion)
+        self.tareas_sync_discord = RepoTareasSyncDiscord(self.conexion)
 
     def cerrar(self):
         self.conexion.close()

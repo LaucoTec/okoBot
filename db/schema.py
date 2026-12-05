@@ -75,10 +75,32 @@ def iniciar_bd(conn: Connection):
             );
             """)
 
-    # Eliminar reservas terminales heredadas del flujo anterior de borrado lógico.
-    conn.execute(
-        "DELETE FROM reservas WHERE estado IN ('vencida', 'cancelada');"
-    )
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS tareas_sync_discord (
+            id_tarea INTEGER PRIMARY KEY AUTOINCREMENT,
+            accion TEXT NOT NULL CHECK(length(trim(accion)) > 0),
+            payload_json TEXT NOT NULL,
+            estado TEXT NOT NULL DEFAULT 'pendiente'
+                CHECK(estado IN (
+                    'pendiente',
+                    'procesando',
+                    'bloqueada',
+                    'requiere_reconciliacion',
+                    'completada'
+                )),
+            intentos INTEGER NOT NULL DEFAULT 0 CHECK(intentos >= 0),
+            siguiente_intento REAL NOT NULL,
+            lease_hasta REAL,
+            clave_deduplicacion TEXT UNIQUE,
+            ultimo_error_tipo TEXT,
+            ultimo_codigo_http INTEGER,
+            ultimo_error TEXT,
+            fecha_creacion REAL NOT NULL,
+            fecha_actualizacion REAL NOT NULL,
+            fecha_completada REAL
+        );
+        """)
+
     # Índices para búsquedas por nombre normalizado
     conn.execute(
         """CREATE INDEX IF NOT EXISTS idx_fichas_nombre_normalizado ON fichas(nombre_normalizado);"""
@@ -124,6 +146,13 @@ def iniciar_bd(conn: Connection):
 
     conn.execute(
         """CREATE INDEX IF NOT EXISTS idx_reservas_estado_fecha ON reservas(estado, fecha_estado);"""
+    )
+
+    conn.execute(
+        """CREATE INDEX IF NOT EXISTS idx_tareas_sync_discord_pendientes ON tareas_sync_discord(estado, siguiente_intento);"""
+    )
+    conn.execute(
+        """CREATE INDEX IF NOT EXISTS idx_tareas_sync_discord_lease ON tareas_sync_discord(estado, lease_hasta);"""
     )
 
     conn.execute(
